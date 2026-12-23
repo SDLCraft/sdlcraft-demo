@@ -528,7 +528,7 @@ python .claude/sdlc/docs_index.py                 # regenerate the index - the P
                                                   # never the plugin's copy (SKILL.md Phase 5)
 python .claude/sdlc/docs_index.py --check         # dangling-reference gate
 python "${CLAUDE_SKILL_DIR}/doctor.py" --docs-dir docs --artifact <touched file> [--artifact <touched file> ...] --provenance --json   # validator exits for exactly the touched files (keys as in baseline_checks), never the full sweep; diff its stale PAIRS against `provenance_drift`, pair by pair - never the row count below
-python .claude/sdlc/docs_index.py --stale         # human read-out + the `re-stamp only` labels (step 5) and the last drain's pair list (`--json`) - a pair the snapshot already held (checked above) is pre-existing, owed to its own --reconcile - named on the close card, never stamped; never counted against the snapshot itself
+python .claude/sdlc/docs_index.py --stale         # human read-out + each row's `re-stamp only` pairs (step 5) and the last drain's pair list (`--json`) - a pair the snapshot already held (checked above) is pre-existing, owed to its own --reconcile - named on the close card, never stamped; never counted against the snapshot itself
 ```
 
 The `test` and `task` lines run only where those skills ship (demo edition:
@@ -576,6 +576,11 @@ by trial (canonical: `FINDINGS.schema.yaml`):
   say which finding it repeats in `resolution.summary` instead.
 - `resolved`, `wontfix` and `deferred` all carry a `resolution` block
   (`deferred` with a `reason`).
+- A `resolved` finding stays in the live queue until the next run's Phase 1,
+  where `findings.py archive` moves it, whole, to
+  `.claude/skills-state/sdlc-archive/findings-NNN.yaml`; `list --id` and
+  `reopen` reach it there. One a live finding names in `duplicate_of` or
+  `recurrence_of` stays.
 - `handoff` (re-invoke only; a note for a held file makes the fix a re-invoke,
   see "A note for a held file is a re-invoke") is `{artifact: docs/<file>,
   key, note, basis, retired}` — `retired` carries the literal token(s), never which items use

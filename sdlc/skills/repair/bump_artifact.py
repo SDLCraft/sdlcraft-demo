@@ -51,6 +51,16 @@ except ImportError:  # pragma: no cover
     print("ERROR: pyyaml is required.\nInstall with:  pip install pyyaml", file=sys.stderr)
     sys.exit(3)
 
+
+def load_yaml(text):
+    """libyaml when installed. A broken file is parsed again in pure Python,
+    whose error quotes the line."""
+    try:
+        return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    except yaml.YAMLError:
+        return yaml.load(text, Loader=yaml.SafeLoader)
+
+
 VERSION_KEY_RE = re.compile(r"^(\s+)([A-Za-z_][\w]*_version)\s*:\s*(.*?)\s*(#.*)?$")
 CHANGELOG_KEY_RE = re.compile(r"^(\s+)changelog\s*:\s*(.*?)\s*(#.*)?$")
 LAST_UPDATED_RE = re.compile(r"^(\s+)last_updated\s*:\s*(.*?)\s*(#.*)?$")
@@ -218,7 +228,7 @@ def bump_yaml(text: str, summary: str, by: Optional[str], patch: bool, force: bo
         inline = cm.group(2)
         if inline and inline != "[]":
             try:
-                loaded = yaml.safe_load(inline)
+                loaded = load_yaml(inline)
             except yaml.YAMLError:
                 loaded = None
             if not isinstance(loaded, list):
@@ -274,7 +284,7 @@ def bump_yaml(text: str, summary: str, by: Optional[str], patch: bool, force: bo
 
     new_text = nl.join(lines)
     try:
-        loaded = yaml.safe_load(new_text)
+        loaded = load_yaml(new_text)
     except yaml.YAMLError as e:
         return None, f"[FAIL] {file}: the edit would leave the YAML unreadable ({e}); nothing written.", 2
     meta = loaded.get("metadata") if isinstance(loaded, dict) else None

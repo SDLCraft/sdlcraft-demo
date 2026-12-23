@@ -428,6 +428,11 @@ def _dump_yaml(yaml: YAML, data: Any) -> str:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except Exception:
+            pass
     parser = argparse.ArgumentParser(
         description="Migrate a PRD.yaml to the v1.1 ID-prefix convention."
     )

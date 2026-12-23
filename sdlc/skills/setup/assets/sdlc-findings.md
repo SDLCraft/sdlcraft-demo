@@ -46,8 +46,8 @@ this channel exists. Never fix it in place, never work around it unrecorded:
 - A SKILL that misbehaved (its instructions, a question, a validator verdict
   the user says is wrong) is a **lesson**, not a finding — see
   `.claude/rules/sdlc-lessons.md`.
-- Never hand-edit `.claude/skills-state/sdlc-findings.yaml`; `findings.py` is
-  its only writer. Never edit a `docs/` artifact to make a finding go away.
+- Never hand-edit `.claude/skills-state/sdlc-findings.yaml` or `sdlc-archive/`;
+  `findings.py` is their only writer. Never edit `docs/` to hide a finding.
 
-Full doctrine: the sdlc plugin's `repair/FINDINGS.schema.yaml` (the entry
-shape and every kind) and `repair/SKILL.md` (what repair does with it).
+Full doctrine: the sdlc plugin's `repair/FINDINGS.schema.yaml` and
+`repair/SKILL.md`.

@@ -7,6 +7,12 @@ fix, so each entry's one-line summary is the answer to "did a later
 version address this?". Newest first; the top version must equal the
 `skill_version` at the end of `SKILL.md` (`lint_skill_versions.py`).
 
+## 1.31 (2026-12-23) — the validator parses with libyaml (94 s to 7 s on a large project) and writes UTF-8 whatever the console
+
+Loader (ledger IMP-324): the validator parses with libyaml where installed and falls back to the pure-Python loader, whose error quotes the line, when it is not or when the parse fails; the unreachable-unit check skips texts that do not hold the name. On aicf 94 s became 7 s with identical output. A tab that only the pure-Python loader refused now passes. Pin: `lint_output_style.py`.
+
+Streams (ledger IMP-336): stdout and stderr are UTF-8 whatever the console's code page. Pin: `lint_output_style.py`.
+
 ## 1.30 (2026-11-15) — cross-check 33 finds the wider history forms and its remedy is a reviewed sweep, not strip-on-next-edit
 
 `[cross-check 33]` (still warn-only, exit-neutral) uses the pattern `repair/history_scan.py` pins, character for character: FND ids, a parenthesised or artifact-qualified version, a lead-in plus version (`Through 1.242`), and a version plus change verb (`v1.33 adds`). No bare `vN.NN`, so `OpenAPI v3.1` stays silent. The remedy in the warning, `references/merge-validate.md` row 33 and the `ARCH__CONTAINER.schema.yaml` comment no longer says strip a tag when the field is next edited: a stock is cleared by one repair finding (repair `references/forward-propagation.md`, "History sweep"). Pins: `_smoke/contract_history_selftest.py` (fixture `_smoke/48_contract_history`) and repair's `_smoke/history_scan_selftest.py`, which holds the two pattern strings equal. Ledger IMP-282.

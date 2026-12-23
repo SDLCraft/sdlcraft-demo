@@ -16,7 +16,9 @@ This script derives that state instead, into two files with different jobs:
       capped hard. It carries verbatim only what is open and would mislead an
       agent that did not know it: the pipeline table, blocked work, open
       questions, open findings, and the caveats marked `impact: risk`. Caveats
-      marked `downstream` get one line each; everything else is counted.
+      marked `downstream` get one line each; everything else is counted. Over
+      budget every section keeps its heading and first rows, and every cut says
+      "+N more in STATUS.md" (`cap`).
 
   .claude/sdlc/STATUS.md              Not auto-loaded. Every warning verbatim,
       grouped by artifact and located, plus the resolved ones, the deferrals,
@@ -86,6 +88,15 @@ FULL_ONLY = "full edition only"   # their status in a demo (free) install
 MAX_LINES = 150
 MAX_BYTES = 10 * 1024
 MAX_IDS_INLINE = 8
+# Over budget, in this order: these give up rows first; then every summary of the
+# verbatim sections is clipped to SHORT_WIDTH; then those give up rows, the
+# largest first. No section goes below MIN_ROWS, so none of them disappears. Room
+# that is left at the end takes rows back, in the opposite order.
+SHRINK_FIRST = ("other", "downstream", "integrity")
+VERBATIM = ("blocked", "questions", "findings", "risks")
+MIN_ROWS = {"other": 0, "downstream": 3, "integrity": 1,
+            "blocked": 3, "questions": 3, "findings": 3, "risks": 3}
+SHORT_WIDTH = 140
 
 # stage -> canonical artifact. `None` means the stage produces no docs/ artifact.
 STAGES = [
@@ -103,6 +114,20 @@ SUCCESSOR = dict(zip([s for s, _ in STAGES], [s for s, _ in STAGES][1:] + [None]
 
 # A finding is "still open" in exactly the sense the queue's own writer uses.
 OPEN_STATUSES = ("open", "triaged")
+# A cause is closed as topo_order.py's plan gate reads it (_finding_cause_open).
+CLOSED_STATUSES = ("resolved", "wontfix")
+
+# findings.py moves closed findings out of the queue into buckets of 200 ids
+# beside it. This script is installed alone, so it keeps its own small reader;
+# statusboard_selftest.py holds it to findings.py's writer.
+QUEUE_NAME = "sdlc-findings.yaml"
+ARCHIVE_DIRNAME = "sdlc-archive"
+BUCKET_SIZE = 200
+ARCHIVE_OF_RE = re.compile(r"^archive_of:[ \t]*['\"]?sdlc-findings\.yaml", re.M)
+ARCHIVED_ID_RE = re.compile(r"^(?:- |  )fnd_id:[ \t]*['\"]?(FND-\d{3,})", re.M)
+# lessons.py does the same with closed lessons, in its own files.
+LESSONS_OF_RE = re.compile(r"^archive_of:[ \t]*['\"]?sdlc-lessons\.yaml", re.M)
+ARCHIVED_LSN_RE = re.compile(r"^(?:- | +)lsn_id:[ \t]*['\"]?(LSN-\d{3,})", re.M)
 
 
 _FINDINGS_MOD = []
@@ -462,8 +487,68 @@ def code_row(state):
             "shards": 0, "status": str(ledger.get("status") or "?"), "version": None}
 
 
+def queue_by_id(state):
+    doc = load(state / QUEUE_NAME) or {}
+    return {str(f.get("fnd_id") or f.get("id")): f
+            for f in doc.get("findings") or [] if isinstance(f, dict)}
+
+
+def archive_bucket(state, number):
+    """The bucket file that holds FND-<number> once it is archived."""
+    return state / ARCHIVE_DIRNAME / ("findings-%03d.yaml" % ((number - 1) // BUCKET_SIZE))
+
+
+def in_archive(state, fnd_id):
+    """True when the id's own bucket holds it; no other bucket is opened. An
+    absent or unreadable bucket is False."""
+    m = re.fullmatch(r"FND-(\d{3,})", fnd_id)
+    if not m:
+        return False
+    doc = load(archive_bucket(state, int(m.group(1)))) or {}
+    entries = doc.get("findings")
+    if doc.get("archive_of") != QUEUE_NAME or not isinstance(entries, list):
+        return False
+    return any(isinstance(f, dict) and str(f.get("fnd_id")) == fnd_id for f in entries)
+
+
+def finding_closed(state, fnd_id, queue):
+    """True when the cause this id names needs nothing more. An archived finding
+    is closed; an id found in neither file is not."""
+    f = queue.get(fnd_id)
+    if f is None:
+        return in_archive(state, fnd_id)
+    if f.get("status") == "duplicate":
+        twin = queue.get(str(f.get("duplicate_of") or ""))
+        return twin is None or twin.get("status") in CLOSED_STATUSES
+    return f.get("status") in CLOSED_STATUSES
+
+
+def archived_ids(state, pattern, of_re, id_re):
+    """The ids in the archive files a pattern names, matched as text: parsing
+    every bucket on each docs write costs seconds."""
+    ids = set()
+    folder = state / ARCHIVE_DIRNAME
+    if folder.is_dir():
+        for path in sorted(folder.glob(pattern)):
+            text = read_text(path) or ""
+            if of_re.search(text):
+                ids.update(id_re.findall(text))
+    return ids
+
+
+def count_archived(state):
+    """How many closed findings sit in the archive and not in the queue."""
+    ids = archived_ids(state, "findings-*.yaml", ARCHIVE_OF_RE, ARCHIVED_ID_RE)
+    return len(ids - set(queue_by_id(state))) if ids else 0
+
+
 def collect_blocked(state):
-    """Every unit the codegen run could not finish, with why."""
+    """Every unit the codegen run could not finish, with why.
+
+    A stuck report on a unit the ledger does not hold as failed, whose named
+    findings are all closed, carries `finding_closed`: the ambient board counts
+    it, STATUS.md lists it.
+    """
     out = []
     ledger = load(state / "sdlc-code.state.yaml") or {}
     tasks = ledger.get("tasks") if isinstance(ledger.get("tasks"), dict) else {}
@@ -473,13 +558,15 @@ def collect_blocked(state):
         status = str(t.get("status") or "")
         if status not in ("failed", "blocked", "stuck"):
             continue
-        why = str(t.get("reason") or t.get("stuck_reason")
+        # `failure` is the key topo_order.py --record writes
+        why = str(t.get("failure") or t.get("reason") or t.get("stuck_reason")
                   or t.get("last_error") or "no reason recorded").strip()
         out.append({"id": qid, "status": status, "why": why,
-                    "attempts": t.get("attempts")})
+                    "attempts": t.get("attempts"), "finding_closed": False})
     stuck_dir = state / "sdlc-code" / "stuck"
     if stuck_dir.is_dir():
         known = {b["id"] for b in out}
+        queue = queue_by_id(state)
         for report in sorted(stuck_dir.glob("*.yaml")):
             body = load(report) or {}
             # The id comes from the record that carries it. The file name is
@@ -493,8 +580,12 @@ def collect_blocked(state):
                 ids |= {u.strip() for u in unit if isinstance(u, str)}
             if ids & known:
                 continue
+            related = body.get("related_findings")
+            closed = (isinstance(related, list) and bool(related)
+                      and all(finding_closed(state, str(x).strip(), queue) for x in related))
             out.append({"id": qid.strip(), "status": "stuck",
-                        "why": _stuck_cause(body, report), "attempts": None})
+                        "why": _stuck_cause(body, report), "attempts": None,
+                        "finding_closed": closed})
     return out
 
 
@@ -603,11 +694,13 @@ def collect_lessons(state, root=None):
     installed = (load(root / MARKER_REL) or {}).get("plugin_version") if root else None
     out = {"open": [], "reopened": [], "collected": 0, "triaged": 0,
            "resolved_installed": 0, "resolved_pending": 0, "wontfix": 0, "dismissed": 0}
+    archived = archived_ids(state, "lessons-*.yaml", LESSONS_OF_RE, ARCHIVED_LSN_RE)
     for l in (doc.get("lessons") or []):
         if not isinstance(l, dict):
             continue
         # Same here: the lessons queue writes `lsn_id`.
         lid = str(l.get("lsn_id") or l.get("id") or "LSN-???")
+        archived.discard(lid)
         status = str(l.get("status") or "")
         if status == "open":
             # An open lesson carrying a verdict date recurred AFTER its
@@ -619,11 +712,13 @@ def collect_lessons(state, root=None):
             out["resolved_pending" if pending else "resolved_installed"] += 1
         elif status in out:
             out[status] += 1
+    out["archived"] = len(archived)
     return out
 
 
 def lessons_line(lessons):
-    """The one board line: open ids, then what came back from the maintainer."""
+    """The one board line: open ids, then what came back from the maintainer.
+    Empty when nothing is live - an archive alone earns no board line."""
     bits = []
     if lessons["open"]:
         bits.append("%d open (%s)" % (len(lessons["open"]), id_list(lessons["open"])))
@@ -639,6 +734,8 @@ def lessons_line(lessons):
                     % lessons["resolved_pending"])
     if lessons["wontfix"]:
         bits.append("%d wontfix" % lessons["wontfix"])
+    if bits and lessons["archived"]:
+        bits.append("%d archived" % lessons["archived"])
     return ", ".join(bits)
 
 
@@ -779,8 +876,30 @@ def next_step(pipeline, findings, blocked, questions, pro_url=None, edition="pro
     return (None, "nothing is blocking.")
 
 
-def render_tier1(data, stamp):
-    """The ambient board. Capped; whatever does not fit spills to STATUS.md."""
+def group_by_cause(blocked):
+    """`(cause, rows)` per distinct cause, the one most units share first."""
+    groups = {}
+    for b in blocked:
+        groups.setdefault(" ".join(b["why"].split()), []).append(b)
+    return sorted(groups.items(), key=lambda g: -len(g[1]))
+
+
+def board_sections(data, stamp, width=None):
+    """The ambient board as sections of rows, so `cap` can drop whole rows.
+
+    A row is `(how many items it stands for, its lines)`. `width` None keeps each
+    section's normal summary length (risks whole); a number clips every summary
+    to it.
+    """
+    def clip(text, normal=None):
+        limit = min(normal or width, width) if width else normal
+        return trim(text, limit) if limit else " ".join(str(text).split())
+
+    sections = []
+
+    def section(key, head, rows=(), tail=()):
+        sections.append({"key": key, "head": head, "rows": list(rows), "tail": list(tail)})
+
     w = data["warnings"]
     risks = [x for x in w if x["status"] == "open" and x["impact"] == "risk"]
     down = [x for x in w if x["status"] == "open" and x["impact"] == "downstream"]
@@ -791,18 +910,19 @@ def render_tier1(data, stamp):
     L += ["<!-- GENERATED by %s - do not hand-edit; every run rewrites it whole." % TIER2_REL.replace("STATUS.md", "statusboard.py"),
           "     %s -->" % stamp, ""]
     L += ["Where the pipeline stands and what is still unresolved. Every caveat in",
-          "full, including the resolved ones: `%s`." % TIER2_REL, ""]
+          "full, including the resolved ones: `%s`." % TIER2_REL]
+    section(None, L)
     if data.get("setup_lag"):
-        L += ["**Setup is behind the plugin.** The helper scripts in `.claude/sdlc/` "
-              "were installed by plugin %s and the plugin in use is newer, so skills "
-              "run its own copies. Run `/sdlc:setup` once to update them."
-              % data["setup_lag"], ""]
+        section(None, ["**Setup is behind the plugin.** The helper scripts in `.claude/sdlc/` "
+                       "were installed by plugin %s and the plugin in use is newer, so skills "
+                       "run its own copies. Run `/sdlc:setup` once to update them."
+                       % data["setup_lag"]])
     if data.get("auto_commit"):
-        L += [AUTO_COMMIT_LINE, ""]
+        section(None, [AUTO_COMMIT_LINE])
 
-    L += ["## Pipeline", "",
-          "| Stage | Artifact | Status | v | Open caveats |",
-          "|---|---|---|---|---|"]
+    L = ["## Pipeline", "",
+         "| Stage | Artifact | Status | v | Open caveats |",
+         "|---|---|---|---|---|"]
     per_file = {}
     for x in w:
         if x["status"] == "open":
@@ -815,131 +935,184 @@ def render_tier1(data, stamp):
         L.append("| %s | %s | %s | %s | %s |"
                  % (row["stage"], art, row["status"], row["version"] or "-",
                     n or "-"))
-    L.append("")
+    section(None, L)
 
     if data["blocked"]:
-        L += ["## Blocked work - %d unit(s)" % len(data["blocked"]), ""]
-        for b in data["blocked"]:
-            head = "- **%s** *(%s%s)* -" % (
-                b["id"], b["status"],
-                ", attempt %s" % b["attempts"] if b.get("attempts") else "")
-            L += [head] + wrap(trim(b["why"], 220))
-        L.append("")
+        listed = [b for b in data["blocked"] if not b.get("finding_closed")]
+        closed = len(data["blocked"]) - len(listed)
+        rows = []
+        for why, units in group_by_cause(listed):
+            if len(units) == 1:
+                b = units[0]
+                head = "- **%s** *(%s%s)* -" % (
+                    b["id"], b["status"],
+                    ", attempt %s" % b["attempts"] if b.get("attempts") else "")
+            else:
+                head = "- **%d units** *(%s)* - %s" % (
+                    len(units), ", ".join(sorted({u["status"] for u in units})),
+                    id_list(u["id"] for u in units))
+            rows.append((len(units), [head, "  " + clip(why, 220)]))
+        tail = []
+        if closed:
+            tail = ([""] if rows else []) + [
+                "%d stuck report(s) whose finding is closed - /sdlc:code decides "
+                "them at its plan gate" % closed]
+        section("blocked", ["## Blocked work - %d unit(s)" % len(listed), ""], rows, tail)
 
     if data["questions"]:
-        L += ["## Open questions - %d (docs/PRD.yaml)" % len(data["questions"]), "",
-              "Nobody has decided these. Do not assume an answer; ask, or record a",
-              "finding with `.claude/sdlc/findings.py`.", ""]
+        rows = []
         for q in data["questions"]:
-            L += ["- **%s**" % q["id"]] + wrap(trim(q["text"], 400))
+            lines = ["- **%s**" % q["id"], "  " + clip(q["text"], 400)]
             if q["blocks"]:
-                L.append("  *Blocks: %s.*" % id_list(q["blocks"]))
-        L.append("")
+                lines.append("  *Blocks: %s.*" % id_list(q["blocks"]))
+            rows.append((1, lines))
+        section("questions",
+                ["## Open questions - %d (docs/PRD.yaml)" % len(data["questions"]), "",
+                 "Nobody has decided these. Do not assume an answer; ask, or record a",
+                 "finding with `.claude/sdlc/findings.py`.", ""], rows)
 
     if data["findings"]:
         all_owed = all(f.get("owed") for f in data["findings"])
-        L += ["## Open findings - %d%s" % (len(data["findings"]),
-                                           "" if all_owed else "  (`/sdlc:repair`)"), ""]
+        rows = []
         for f in data["findings"]:
-            L +=["- **%s** *(%s%s%s)*%s%s" % (
+            head = "- **%s** *(%s%s%s)*%s%s" % (
                 f["id"], f["status"], ", " + f["kind"] if f["kind"] else "",
                 ", " + f["severity"] if f.get("severity") else "",
-                " - " + f["source"] if f["source"] else "",
-                " - waiting on `%s`" % f["owed"][0] if f.get("owed") else "")]
-            L += wrap(trim(f["summary"], 300))
-        L.append("")
+                " - " + clip(f["source"]) if f["source"] else "",
+                " - waiting on `%s`" % f["owed"][0] if f.get("owed") else "")
+            rows.append((1, [head, "  " + clip(f["summary"], 300)]))
+        section("findings",
+                ["## Open findings - %d%s" % (len(data["findings"]),
+                                              "" if all_owed else "  (`/sdlc:repair`)"), ""],
+                rows)
 
     if data.get("parked_latent"):
-        L += ["## Parked", "",
-              "%d parked latent finding(s) - findings.py list --status deferred"
-              % len(data["parked_latent"]), ""]
+        section(None, ["## Parked", "",
+                       "%d parked latent finding(s) - findings.py list --status deferred"
+                       % len(data["parked_latent"])])
 
     if risks:
-        L += ["## Risks - %d caveat(s), verbatim" % len(risks), ""]
-        for x in risks:
-            L += ["- **%s** *(%s, %s)*" % (x["id"], x["kind"], x["source"])]
-            L += wrap(x["text"])
-        L.append("")
+        rows = [(1, ["- **%s** *(%s, %s)*" % (x["id"], x["kind"], x["source"]),
+                     "  " + clip(x["text"])]) for x in risks]
+        clipped = bool(width) and any(len(" ".join(x["text"].split())) > width for x in risks)
+        section("risks",
+                ["## Risks - %d caveat(s), %s" % (
+                    len(risks),
+                    "shortened (full text in STATUS.md)" if clipped else "verbatim"), ""],
+                rows)
 
     if down:
-        L += ["## Downstream caveats - %d, one line each" % len(down), ""]
-        for x in down:
-            L.append("- **%s** *(%s, %s)* - %s"
-                     % (x["id"], x["kind"], x["source"], trim(x["text"], 110)))
-        L.append("")
+        section("downstream", ["## Downstream caveats - %d, one line each" % len(down), ""],
+                [(1, ["- **%s** *(%s, %s)* - %s"
+                      % (x["id"], x["kind"], x["source"], clip(x["text"], 110))])
+                 for x in down])
 
     integ = data["integrity"]
     if integ["drift"] or integ["dangling"] or integ["uncovered_acr"]:
-        L += ["## Integrity", ""]
+        lines = []
         for d in integ["drift"]:
-            L.append("- **%s** is behind %s: %s."
-                     % (d["file"], "its upstream" if len(d["behind"]) == 1
-                        else "%d upstreams" % len(d["behind"]),
-                        id_list(d["behind"])))
-        if integ["drift"]:
-            L.append("  Re-run each stage above so its delta review can reconcile "
-                     "the change.")
+            lines.append("- **%s** is behind %s: %s."
+                         % (d["file"], "its upstream" if len(d["behind"]) == 1
+                            else "%d upstreams" % len(d["behind"]),
+                            id_list(d["behind"])))
         if integ["dangling"]:
-            L.append("- Dangling references: %d (%s)."
-                     % (len(integ["dangling"]), id_list(integ["dangling"][:MAX_IDS_INLINE])))
+            lines.append("- Dangling references: %d (%s)."
+                         % (len(integ["dangling"]), id_list(integ["dangling"][:MAX_IDS_INLINE])))
         if integ["uncovered_acr"]:
-            L.append("- Acceptance criteria with no covering test: %d (%s)."
-                     % (len(integ["uncovered_acr"]), id_list(integ["uncovered_acr"])))
-        L.append("")
+            lines.append("- Acceptance criteria with no covering test: %d (%s)."
+                         % (len(integ["uncovered_acr"]), id_list(integ["uncovered_acr"])))
+        tail = ["", "Re-run each stage that is behind, so its delta review can reconcile "
+                    "the change."] if integ["drift"] else []
+        section("integrity", ["## Integrity", ""], [(1, [clip(l)]) for l in lines], tail)
 
     if other:
         counts = {}
         for x in other:
             counts[x["source"]] = counts.get(x["source"], 0) + 1
         typed_any = any(x["typed"] for x in w)
-        L += ["## Other caveats - %d  (%s; full text in STATUS.md)"
-              % (len(other), "local or bookkeeping" if typed_any
-                 else "not yet triaged"), ""]
+        lines = []
         if not typed_any:
             # Saying "bookkeeping" here would be a claim nobody made: on a corpus
             # of legacy strings every warning reads `local` by DEFAULT, not by a
             # decision. Say what is actually true.
-            L += ["None of these carry a `kind`/`impact` yet, so they all read as",
-                  "`local` by default rather than by anyone's judgement. Run",
-                  "`python .claude/sdlc/migrate_warnings.py --all --dry-run` to see",
-                  "what typing them would move onto this board.", ""]
-        L.append(" | ".join("%s %d" % (k, v) for k, v in sorted(counts.items())))
-        L.append("")
+            lines += ["None of these carry a `kind`/`impact` yet, so they all read as",
+                      "`local` by default rather than by anyone's judgement. Run",
+                      "`python .claude/sdlc/migrate_warnings.py --all --dry-run` to see",
+                      "what typing them would move onto this board.", ""]
+        lines.append(" | ".join("%s %d" % (k, v) for k, v in sorted(counts.items())))
+        section("other",
+                ["## Other caveats - %d  (%s; full text in STATUS.md)"
+                 % (len(other), "local or bookkeeping" if typed_any
+                    else "not yet triaged"), ""],
+                [(len(other), lines)])
 
     cmd, why = data["next"]
-    L += ["## Next", ""]
+    L = ["## Next", ""]
     L.append("`%s` - %s" % (cmd, why) if cmd else "Nothing is queued - %s" % why)
     if lessons_line(data["lessons"]):
         L += ["", "Lessons: %s - about the SDLC plugin itself, not this project."
               % lessons_line(data["lessons"])]
-    L.append("")
-    return cap(L, len(down), len(risks))
+    section(None, L)
+    return sections
 
 
-def cap(lines, n_down, n_risk):
+def assemble(sections, keep):
+    """The board's text with `keep[key]` rows of each cuttable section."""
+    L = []
+    for s in sections:
+        n = keep.get(s["key"], len(s["rows"]))
+        L += s["head"]
+        for _count, lines in s["rows"][:n]:
+            L += lines
+        hidden = sum(count for count, _lines in s["rows"][n:])
+        if hidden:
+            L.append("- +%d more in STATUS.md" % hidden)
+        L += s["tail"] + [""]
+    return "\n".join(L) + "\n"
+
+
+def render_tier1(data, stamp):
+    """The ambient board. Capped; whatever does not fit is in STATUS.md."""
+    return cap(lambda width: board_sections(data, stamp, width))
+
+
+def cap(build):
     """Keep the ambient file inside its budget, saying what it dropped."""
-    def over(ls):
-        return len(ls) > MAX_LINES or len("\n".join(ls).encode("utf-8")) > MAX_BYTES
+    sections = build(None)
+    keep = {s["key"]: len(s["rows"]) for s in sections if s["key"]}
 
-    if not over(lines):
-        return "\n".join(lines) + "\n"
+    def over():
+        text = assemble(sections, keep)
+        return text.count("\n") > MAX_LINES or len(text.encode("utf-8")) > MAX_BYTES
 
-    # Trim the one-line downstream list first: it is the longest low-value run.
-    start = next((i for i, l in enumerate(lines)
-                  if l.startswith("## Downstream caveats")), None)
-    if start is not None:
-        end = next((i for i in range(start + 1, len(lines))
-                    if lines[i].startswith("## ")), len(lines))
-        body = [i for i in range(start + 2, end) if lines[i].startswith("- ")]
-        while over(lines) and len(body) > 3:
-            drop = body.pop()
-            del lines[drop]
-        lines.insert(min(body[-1] + 1 if body else start + 2, len(lines)),
-                     "- ... and the rest, verbatim, in `%s`." % TIER2_REL)
+    def cut(key, floor):
+        while keep.get(key, 0) > floor and over():
+            keep[key] -= 1
 
-    while over(lines) and len(lines) > 40:
-        lines.pop(len(lines) - 2)
-    return "\n".join(lines) + "\n"
+    def size(key):
+        return sum(len(line.encode("utf-8")) for s in sections if s["key"] == key
+                   for _count, lines in s["rows"] for line in lines)
+
+    for key in SHRINK_FIRST:
+        cut(key, MIN_ROWS[key])
+    if over():
+        sections = build(SHORT_WIDTH)
+        for key in sorted(VERBATIM, key=size, reverse=True):
+            cut(key, MIN_ROWS[key])
+    if over():
+        # only very long ids or paths get here: one row each, clipped harder
+        sections = build(SHORT_WIDTH // 2)
+        for key in list(keep):
+            cut(key, 1)
+    # clipping the summaries can free more than the rows cut before it took
+    rows = {s["key"]: len(s["rows"]) for s in sections}
+    for key in VERBATIM + SHRINK_FIRST[::-1]:
+        while keep.get(key, 0) < rows.get(key, 0):
+            keep[key] += 1
+            if over():
+                keep[key] -= 1
+                break
+    return assemble(sections, keep)
 
 
 def render_tier2(data, stamp):
@@ -963,7 +1136,9 @@ def render_tier2(data, stamp):
     if data["blocked"]:
         L += ["## Blocked work", ""]
         for b in data["blocked"]:
-            L += ["### %s - %s" % (b["id"], b["status"]), "", b["why"], ""]
+            L += ["### %s - %s%s" % (b["id"], b["status"],
+                                     ", finding closed" if b.get("finding_closed") else ""),
+                  "", b["why"], ""]
 
     if data["questions"]:
         L += ["## Open questions", ""]
@@ -995,6 +1170,12 @@ def render_tier2(data, stamp):
             L += ["### %s - parked (%s)" % (f["id"], f["kind"] or "no kind"), "", f["summary"], ""]
             if f["reason"]:
                 L += ["Reason: %s" % f["reason"], ""]
+
+    if data.get("archived_findings"):
+        L += ["## Archived findings", "",
+              "%d closed finding(s) sit in the archive (`%s/%s/`); "
+              "`findings.py list --id FND-NNN` reads one."
+              % (data["archived_findings"], STATE_REL, ARCHIVE_DIRNAME), ""]
 
     L += ["## Caveats, verbatim, by artifact", ""]
     # One line for BOTH channels the canonical parser separates. A line that
@@ -1057,7 +1238,7 @@ def render_tier2(data, stamp):
                  "run `/sdlc:setup` once." % data["setup_lag"])
     L.append("")
     lessons = data["lessons"]
-    if lessons_line(lessons):
+    if lessons_line(lessons) or lessons["archived"]:
         L += ["## Lessons about the plugin", "",
               "These describe the sdlc SKILLS, not this project; nothing in the",
               "pipeline reads them. The maintainer's verdicts arrive at every skill",
@@ -1067,7 +1248,11 @@ def render_tier2(data, stamp):
         if lessons["reopened"]:
             L.append("- Open again after a fix (recurred - the maintainer sees it as a "
                      "reopen): %s" % ", ".join(lessons["reopened"]))
-        L.append("- Verdicts: %s" % lessons_line(lessons))
+        if lessons_line(lessons):
+            L.append("- Verdicts: %s" % lessons_line(lessons))
+        if lessons["archived"]:
+            L.append("- %d closed lesson(s) in the archive (`%s/%s/`)."
+                     % (lessons["archived"], STATE_REL, ARCHIVE_DIRNAME))
         L.append("")
     return "\n".join(L) + "\n"
 
@@ -1092,6 +1277,7 @@ def gather(root, plugin_root=None):
         "warnings": warnings, "refused_warnings": refused,
         "pipeline": pipeline, "findings": findings, "parked_latent": parked,
         "blocked": blocked, "questions": questions,
+        "archived_findings": count_archived(state),
         "integrity": collect_integrity(docs), "lessons": collect_lessons(state, root),
         "next": next_step(pipeline, findings, blocked, questions, pro_url, edition),
         "setup_lag": setup_lag,
@@ -1107,6 +1293,11 @@ def body_of(text):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except Exception:
+            pass
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--path", default=".", help="project root (default: .)")
     ap.add_argument("--check", action="store_true",

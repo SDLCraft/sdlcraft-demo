@@ -10,7 +10,7 @@ This is the **demo edition** (MIT). It takes a project from idea to a complete,
 validated architecture. The full edition, SDLCraft, continues from there to
 tested code — see [Editions](#editions).
 
-> Pre-1.0 (version 0.9.30): expect the skills to keep changing.
+> Pre-1.0 (version 0.9.31): expect the skills to keep changing.
 
 ## Install
 
@@ -201,6 +201,7 @@ In the consumer project's repo root:
 | `.claude/skills-state/sdlc-<skill>.state.yaml` | per-skill interview / execution state, kept as an audit trail |
 | `.claude/skills-state/sdlc-findings.yaml` | the cross-skill `FND-NNN` queue — written by `code`, resolved by `repair` |
 | `.claude/skills-state/sdlc-lessons.yaml` | run records + `LSN-NNN` lessons about the skills themselves — for the skill maintainer; nothing in the pipeline reads it |
+| `.claude/skills-state/sdlc-archive/` | closed findings and lessons, moved out of the two queues above so those hold live work; the helpers read it when an old id is asked for |
 | `.claude/sdlc/docs_index.py` | the index generator installed by `/sdlc:setup` |
 | `.claude/sdlc/lessons.py` | the run/lesson recorder installed by `/sdlc:setup`; also the opt-in sender (`consent`, `export --send`) |
 | `.claude/sdlc/findings.py` (+ `validate_findings.py`) | the findings-queue writer + its validator models, for recording a spec defect noticed outside a skill run |

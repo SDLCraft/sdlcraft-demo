@@ -99,6 +99,15 @@ except ImportError:
     sys.exit(3)
 
 
+def load_yaml(text):
+    """libyaml when installed. A broken file is parsed again in pure Python,
+    whose error quotes the line."""
+    try:
+        return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    except yaml.YAMLError:
+        return yaml.load(text, Loader=yaml.SafeLoader)
+
+
 # =============================================================================
 # Enums (kept in lockstep with PRD.schema.yaml)
 # =============================================================================
@@ -1645,7 +1654,7 @@ def validate_file(path: Path) -> int:
 
     try:
         text = path.read_text(encoding="utf-8")
-        raw = yaml.safe_load(text)
+        raw = load_yaml(text)
     except yaml.YAMLError as e:
         print(f"ERROR: YAML parse error in {path}:\n  {e}", file=sys.stderr)
         return 2
@@ -1783,6 +1792,11 @@ def validate_file(path: Path) -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except Exception:
+            pass
     parser = argparse.ArgumentParser(description="Validate PRD.yaml against the sdlc-prd schema.")
     parser.add_argument(
         "--path",

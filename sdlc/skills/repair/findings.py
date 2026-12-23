@@ -57,9 +57,25 @@ Usage:
                         # remains. The one sanctioned writer of this field
                         # besides a fresh empty queue.
     findings.py stats
+    findings.py archive
+                        # moves each resolved finding, whole, out of the live
+                        # queue into sdlc-archive/findings-NNN.yaml beside it
+                        # (NNN = (n-1)//200 of FND-n). One a live entry names in
+                        # duplicate_of / recurrence_of stays, so the live file
+                        # validates without the archive. Every reader of history
+                        # reads both; an id in both reads from the queue.
+    findings.py prune-run [--dry-run]
+                        # removes an ended repair run's reports:
+                        # sdlc-repair/localize/FND-NNN.yaml and
+                        # reports/FND-NNN.report.yaml, and only where git holds
+                        # the copy or the finding is closed, never one a live
+                        # finding cites. Every other name under sdlc-repair/ is
+                        # listed, never deleted.
+                        # archive and prune-run do nothing while the repair
+                        # state file says in_progress.
   Global: [--project-root <dir>] [--path <queue path>] (before or after the verb)
 
-`add` mints the next id (max(last_ids.FND, highest present) + 1), refuses to
+`add` mints the next id (max(last_ids.FND, highest live or archived) + 1), refuses to
 record a second copy of a still-open defect (same detected_by + summary) or of
 one repair parked as latent (status deferred, resolution.park_reason latent:
 it prints `parked as FND-NNN` and writes nothing) unless --allow-duplicate, and stamps recurrence_of / recurrence when a resolved or
@@ -70,12 +86,15 @@ finding that matches only on symbol and kind is not stamped; it carries
 
 Exit codes:
     0 — recorded (or deliberately not recorded: a duplicate), listed, valid,
-        or reopened.
+        reopened, archived or pruned (also: nothing to move or prune, or
+        refused because a repair run is in progress).
     1 — the entry was rejected: it would not validate, or a flag value is not
         in the schema's enum. Nothing was written. `reopen` on an id that is
-        not in the queue, or whose status is not resolved/wontfix/deferred,
-        is the same rejection.
-    2 — the queue could not be read or parsed, or could not be written. A
+        neither in the queue nor in its archive, or whose status is not
+        resolved/wontfix/deferred, is the same rejection, and so is `archive`
+        on a queue that fails validation.
+    2 — the queue (or an archive bucket the verb needs) could not be read or
+        parsed, or could not be written. A
         queue that merely FAILS VALIDATION does not block an append: the entry
         lands and the run warns, because a producer must never lose a finding
         to a row somebody else wrote (ledger IMP-124).
@@ -86,13 +105,16 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import copy
 import glob
 import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -123,6 +145,26 @@ NEW_FILE_VERSION = "3"
 # checks every time and must not re-mint what a person already dismissed.
 OPEN_STATUSES = ("open", "triaged")
 CLOSED_STATUSES = ("resolved", "wontfix")
+
+# The archive beside the live queue: closed findings, bucketed by id so that
+# id -> file is arithmetic. Only `resolved` moves; wontfix and duplicate stay,
+# because new sightings are matched against them.
+ARCHIVE_DIRNAME = "sdlc-archive"
+BUCKET_SIZE = 200
+BUCKET_RE = re.compile(r"findings-(\d{3,})\.yaml")
+
+# The repair run's scratch tree, beside the queue too. PRUNABLE is the closed set
+# of names `prune-run` may delete (what the worker briefs write as reports);
+# RUN_OWN names the run's other two folders, which it neither prunes nor lists.
+RUN_DIRNAME = "sdlc-repair"
+REPAIR_STATE_NAME = "sdlc-repair.state.yaml"
+PRUNABLE = {"localize": re.compile(r"(FND-\d{3,})\.yaml"),
+            "reports": re.compile(r"(FND-\d{3,})\.report\.yaml")}
+RUN_OWN = {"gate": re.compile(r"answers\.yaml"), "inflight": re.compile(r"FND-\d{3,}\.json")}
+# A finding in one of these still needs what it cites; one in PRUNE_CLOSED holds
+# (or points at) what its report said.
+CITING_STATUSES = ("open", "triaged", "deferred")
+PRUNE_CLOSED = ("resolved", "wontfix", "duplicate")
 # validate_findings.Severity, most serious first; a copy because `list` and
 # `cluster` need no pydantic (findings_selftest pins the two together). A
 # finding with no stamp reads as behavioural.
@@ -231,10 +273,12 @@ def empty_queue() -> Dict[str, Any]:
 
 
 def yaml_load(text: str) -> Any:
-    """`yaml.safe_load` through libyaml when this PyYAML has it, else the
-    pure-Python SafeLoader. Same resolver, same result: the pure loader parses a
-    4.7 MB queue in ~18 s, libyaml in ~1.5 s - a cost every `add` and `reopen` paid."""
-    return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    """libyaml when installed. A broken file is parsed again in pure Python,
+    whose error quotes the line."""
+    try:
+        return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    except yaml.YAMLError:
+        return yaml.load(text, Loader=yaml.SafeLoader)
 
 
 def yaml_dump(data: Any) -> str:
@@ -264,12 +308,157 @@ def load_findings(path: Path) -> Dict[str, Any]:
     return raw
 
 
+def write_atomic(path: Path, text: str) -> None:
+    """Write beside the target, then rename over it: a run killed mid-write
+    leaves the old file whole. A symlinked target is written through."""
+    target = Path(os.path.realpath(path)) if os.path.islink(path) else Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        for attempt in range(5):
+            try:
+                os.replace(tmp, target)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.2)   # Windows: a scanner or an editor holds the target for a moment
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def dump_findings(data: Dict[str, Any], path: Path) -> None:
     data["last_updated"] = _iso_utc_now()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    text = yaml_dump(data)
-    with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
+    write_atomic(path, yaml_dump(data))
+
+
+# =============================================================================
+# The archive - <queue dir>/sdlc-archive/findings-NNN.yaml, NNN = (n-1)//200:
+# {archive_of: sdlc-findings.yaml, findings: [<whole entries>]}. An id held in
+# both (an interrupted move) reads from the live queue.
+# =============================================================================
+
+def _entry_id(f: Any) -> str:
+    return str(f.get("fnd_id")) if isinstance(f, dict) else ""
+
+
+def archive_dir(path: Path) -> Path:
+    return Path(path).parent / ARCHIVE_DIRNAME
+
+
+def bucket_path(path: Path, n: int) -> Path:
+    return archive_dir(path) / f"findings-{(n - 1) // BUCKET_SIZE:03d}.yaml"
+
+
+def bucket_files(path: Path) -> List[Path]:
+    folder = archive_dir(path)
+    if not folder.is_dir():
+        return []
+    hits = []
+    for p in folder.iterdir():
+        m = BUCKET_RE.fullmatch(p.name)
+        if m and p.is_file():
+            hits.append((int(m.group(1)), p))
+    return [p for _n, p in sorted(hits)]
+
+
+def load_bucket(bucket: Path) -> List[Dict[str, Any]]:
+    """One bucket's entries ([] when absent). Raises OSError / yaml.YAMLError /
+    ValueError on a file that is not a findings bucket."""
+    if not bucket.is_file():
+        return []
+    raw = yaml_load(bucket.read_text(encoding="utf-8"))
+    entries = raw.get("findings") if isinstance(raw, dict) else None
+    if (not isinstance(entries, list) or raw.get("archive_of") != QUEUE_REL.name
+            or not all(FND_RE.match(_entry_id(f)) for f in entries)):
+        raise ValueError(f"{bucket}: not a bucket of {QUEUE_REL.name}")
+    return entries
+
+
+def write_bucket(bucket: Path, entries: List[Dict[str, Any]]) -> None:
+    write_atomic(bucket, yaml_dump({"archive_of": QUEUE_REL.name, "findings": entries}))
+
+
+def load_archive(path: Path) -> List[Dict[str, Any]]:
+    return [f for bucket in bucket_files(path) for f in load_bucket(bucket)]
+
+
+def highest_archived(path: Path) -> int:
+    """The highest id the archive holds: ids are bucketed arithmetically, so the
+    newest bucket has it."""
+    for bucket in reversed(bucket_files(path)):
+        entries = load_bucket(bucket)
+        if entries:
+            return max(_fnd_num(_entry_id(f)) for f in entries)
+    return 0
+
+
+def merge_history(live: List[Any], archived: List[Dict[str, Any]]) -> List[Any]:
+    """The live entries plus the archived ones whose id the queue does not hold,
+    in id order."""
+    held = {_entry_id(f) for f in live}
+    extra = [f for f in archived if _entry_id(f) not in held]
+    return sorted(live + extra, key=lambda f: _fnd_num(_entry_id(f))) if extra else list(live)
+
+
+def load_all(path: Path) -> Dict[str, Any]:
+    """The queue plus its archive - for every reader of history. Raises like
+    load_findings, a bucket included. Never write the result back."""
+    data = load_findings(path)
+    data["findings"] = merge_history(data["findings"], load_archive(path))
+    return data
+
+
+def movable(findings: List[Any]) -> List[Dict[str, Any]]:
+    """The resolved entries that can leave the queue: not those an entry that
+    stays names in duplicate_of or recurrence_of, taken transitively, so the
+    live file validates on its own."""
+    by_id = {_entry_id(f): f for f in findings if isinstance(f, dict)}
+    kept = {i for i, f in by_id.items() if f.get("status") != "resolved" or not FND_RE.match(i)}
+    todo = list(kept)
+    while todo:
+        f = by_id[todo.pop()]
+        for key in ("duplicate_of", "recurrence_of"):
+            ref = str(f.get(key) or "")
+            if ref in by_id and ref not in kept:
+                kept.add(ref)
+                todo.append(ref)
+    return [f for i, f in by_id.items() if i not in kept]
+
+
+def live_run(path: Path) -> Optional[str]:
+    """Why a clean-up must not run now, or None."""
+    state = Path(path).parent / REPAIR_STATE_NAME
+    if not state.is_file():
+        return None
+    try:
+        doc = yaml_load(state.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError, ValueError):
+        return f"{state.name} cannot be read, so a repair run may be in progress"
+    if isinstance(doc, dict) and str(doc.get("status")) == "in_progress":
+        return f"a repair run is in progress ({state.name})"
+    return None
+
+
+def _inside(path: Path, parent: Path) -> bool:
+    """True when `path` really is `parent/<its name>`: no symlink or junction
+    leads it elsewhere."""
+    want = os.path.join(os.path.realpath(parent), path.name)
+    return os.path.normcase(os.path.realpath(path)) == os.path.normcase(want)
+
+
+def _owner_root(path: Path, default: Path) -> Path:
+    """The project that owns this queue (not the cwd's, for a --path elsewhere)."""
+    qp = Path(path).resolve()
+    if qp.parent.name == "skills-state" and qp.parent.parent.name == ".claude":
+        return qp.parents[2]
+    return default
 
 
 def next_fnd(data: Dict[str, Any]) -> int:
@@ -435,7 +624,7 @@ def reopen_finding(data: Dict[str, Any], fnd_id: str) -> Tuple[Optional[Dict[str
             target = f
             break
     if target is None:
-        return None, [f"{fnd_id} is not in this queue."]
+        return None, [f"{fnd_id} is not in this queue or its archive."]
     status = target.get("status")
     if status not in REOPENABLE_STATUSES:
         return None, [f"{fnd_id} is status={status!r} - reopen only applies to "
@@ -651,8 +840,16 @@ def append_findings(path: Path, entries: List[Dict[str, Any]], *,
     # Counter reconciliation (CLAUDE.md section 2) happens BEFORE the queue is
     # judged: a counter that fell behind the ids on disk is exactly the state
     # this helper exists to recover from, not a reason to refuse the append.
-    data["last_ids"]["FND"] = next_fnd(data) - 1
-    _doc, pre_errors, _warns = vf.validate_raw(data, str(path))
+    # An archived id is never reissued. An unreadable bucket is said, not fatal:
+    # a producer must not lose its finding to it.
+    try:
+        floor = highest_archived(path)
+    except (OSError, yaml.YAMLError, ValueError) as e:
+        floor = 0
+        print(f"  note: the findings archive cannot be read ({e}) - the id comes from the "
+              f"queue's own counter.", file=sys.stderr)
+    data["last_ids"]["FND"] = max(next_fnd(data) - 1, floor)
+    _doc, pre_errors, _warns = vf.validate_raw(data, str(path), queue_path=path)
     if pre_errors and not tolerate_existing:
         raise QueueError(
             f"{path} already fails validation ({len(pre_errors)} problem(s)); nothing appended - "
@@ -660,6 +857,7 @@ def append_findings(path: Path, entries: List[Dict[str, Any]], *,
         )
 
     counter = next_fnd(data)
+    archived: Optional[List[Dict[str, Any]]] = None   # read once, for the first anchored entry
     added: List[Tuple[str, Dict[str, Any]]] = []
     skipped: List[Tuple[Dict[str, Any], str, bool]] = []
     now = _iso_utc_now()
@@ -678,8 +876,13 @@ def append_findings(path: Path, entries: List[Dict[str, Any]], *,
         entry.setdefault("raised_at", now)
         entry.setdefault("status", "open")
         entry.setdefault("resolution", None)
-        if stamp_recurrence and not entry.get("recurrence_of"):
-            rec, near = find_recurrence(data, entry)
+        if stamp_recurrence and not entry.get("recurrence_of") and _anchor(entry):
+            if archived is None:
+                try:
+                    archived = load_archive(path)
+                except (OSError, yaml.YAMLError, ValueError):
+                    archived = []
+            rec, near = find_recurrence({"findings": merge_history(data["findings"], archived)}, entry)
             if rec:
                 entry["recurrence_of"], entry["recurrence"] = rec
             elif near and not entry.get("resembles"):
@@ -699,7 +902,7 @@ def append_findings(path: Path, entries: List[Dict[str, Any]], *,
     if not added:
         return added, skipped, pre_errors
 
-    _doc, errors, _warns = vf.validate_raw(data, str(path))
+    _doc, errors, _warns = vf.validate_raw(data, str(path), queue_path=path)
     # Only what THIS call introduced can reject it; a problem the queue
     # already had is reported, not blamed on the new entry.
     new_errors = [e for e in errors if e not in pre_errors]
@@ -940,18 +1143,17 @@ def cmd_add(args) -> int:
               f"different content) - not stamped; read its resolution before choosing a mode.")
     # Redraw the board of the project that owns this queue, not the cwd's: a
     # --path into another project would otherwise redraw the wrong board.
-    qp = Path(path).resolve()
-    owner = qp.parents[2] if qp.parent.name == "skills-state" and qp.parent.parent.name == ".claude" else root
-    _refresh_statusboard(owner)
+    _refresh_statusboard(_owner_root(path, root))
     return 0
 
 
-def _load_for_read(path: Path):
-    if not path.is_file():
+def _load_for_read(path: Path, history: bool = False):
+    """The live queue, or with `history` the queue plus its archive."""
+    if not path.is_file() and not (history and bucket_files(path)):
         print(f"[OK] no findings queue at {path} - nothing recorded yet.")
         return None
     try:
-        return load_findings(path)
+        return load_all(path) if history else load_findings(path)
     except (OSError, yaml.YAMLError, ValueError) as e:
         print(f"[FAIL] cannot parse {path}: {e}", file=sys.stderr)
         return 2
@@ -1018,7 +1220,8 @@ def cmd_list(args) -> int:
     if args.as_json and not path.is_file():
         print("[]")   # machine readers get JSON even when nothing was recorded yet
         return 0
-    data = _load_for_read(path)
+    # an id or `--status resolved` asks for history; every other listing is of live work
+    data = _load_for_read(path, history=bool(args.ids) or "resolved" in (args.status or []))
     if data is None:
         return 0
     if data == 2:
@@ -1247,7 +1450,7 @@ def load_localize_reports(directory: Path) -> Tuple[Dict[str, Dict[str, Any]], L
     problems: List[str] = []
     for path in sorted(directory.glob("*.yaml")):
         try:
-            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+            doc = yaml_load(path.read_text(encoding="utf-8"))
         except (OSError, yaml.YAMLError) as e:
             problems.append(f"{path.name}: unreadable ({e})")
             continue
@@ -1672,8 +1875,12 @@ def cmd_plan(args) -> int:
             for p in problems:
                 print(f"  - {p}")
             return 1
-        status_of = {str(f.get("fnd_id")): f.get("status") for f in (data.get("findings") or [])
-                     if isinstance(f, dict)}
+        try:
+            history = load_all(path)["findings"]   # an archived finding is not open work
+        except (OSError, yaml.YAMLError, ValueError) as e:
+            print(f"[FAIL] cannot plan - the findings archive cannot be read: {e}", file=sys.stderr)
+            return 2
+        status_of = {str(f.get("fnd_id")): f.get("status") for f in history if isinstance(f, dict)}
         skipped = sorted((i for i in reports if i in status_of and status_of[i] not in OPEN_STATUSES),
                          key=_fnd_num)
         for i in skipped:
@@ -1834,14 +2041,28 @@ def cmd_reopen(args) -> int:
     except (OSError, yaml.YAMLError, ValueError) as e:
         print(f"[FAIL] cannot read {path}: {e}", file=sys.stderr)
         return 2
+    # An archived finding comes back into the queue first; its bucket copy goes
+    # only after the queue is written (the queue wins if that step is lost).
+    from_bucket: Optional[Path] = None
+    if not any(_entry_id(f) == fnd_id for f in data["findings"]):
+        bucket = bucket_path(path, _fnd_num(fnd_id))
+        try:
+            hit = next((f for f in load_bucket(bucket) if _entry_id(f) == fnd_id), None)
+        except (OSError, yaml.YAMLError, ValueError) as e:
+            print(f"[FAIL] cannot read {bucket}: {e}", file=sys.stderr)
+            return 2
+        if hit is not None:
+            data["findings"] = merge_history(data["findings"], [hit])
+            data["last_ids"]["FND"] = next_fnd(data) - 1
+            from_bucket = bucket
     # The candidate write is judged against what the queue ALREADY has wrong,
     # same rule as append_findings: only what THIS call introduces can reject
     # it (line 477).
-    _doc, pre_errors, _warns = vf.validate_raw(data, str(path))
+    _doc, pre_errors, _warns = vf.validate_raw(data, str(path), queue_path=path)
     updated, problems = reopen_finding(data, fnd_id)
     if problems:
         return _reject_all(problems)
-    _doc, errors, _warns = vf.validate_raw(data, str(path))
+    _doc, errors, _warns = vf.validate_raw(data, str(path), queue_path=path)
     new_errors = [e for e in errors if e not in pre_errors]
     if new_errors:
         print(f"[FAIL] not reopened - the result would not validate against "
@@ -1854,15 +2075,21 @@ def cmd_reopen(args) -> int:
     except OSError as e:
         print(f"[FAIL] cannot write {path}: {e}", file=sys.stderr)
         return 2
+    if from_bucket is not None:
+        try:
+            rest = [f for f in load_bucket(from_bucket) if _entry_id(f) != fnd_id]
+            if rest:
+                write_bucket(from_bucket, rest)
+            else:
+                from_bucket.unlink()
+        except (OSError, yaml.YAMLError, ValueError) as e:
+            print(f"  note: the archive copy of {fnd_id} stays behind ({e}) - the queue's copy wins.")
     if updated.get("resolution"):
         detail = f"resolution kept (mode={updated['resolution'].get('mode')})"
     else:
         detail = "resolution stripped, walk recorded as a new evidence line"
     print(f"[OK] {fnd_id} reopened -> status={updated['status']} ({detail})")
-    root = resolve_project_root(getattr(args, "project_root", None))
-    qp = Path(path).resolve()
-    owner = qp.parents[2] if qp.parent.name == "skills-state" and qp.parent.parent.name == ".claude" else root
-    _refresh_statusboard(owner)
+    _refresh_statusboard(_owner_root(path, resolve_project_root(getattr(args, "project_root", None))))
     return 0
 
 
@@ -1881,7 +2108,7 @@ def cmd_validate_upgrade(path: Path) -> int:
     except (OSError, yaml.YAMLError, ValueError) as e:
         print(f"[FAIL] cannot read {path}: {e}", file=sys.stderr)
         return 2
-    doc, errors, warnings = vf.validate_raw(data, str(path))
+    doc, errors, warnings = vf.validate_raw(data, str(path), queue_path=path)
     current = str(data.get("findings_file_version") or "1")
     if doc is None or errors:
         print(f"[FAIL] not upgraded - {path} does not pass validation yet "
@@ -1983,12 +2210,260 @@ def print_stats(data: Dict[str, Any]) -> None:
 
 def cmd_stats(args) -> int:
     path = _queue_path(args)
-    data = _load_for_read(path)
+    data = _load_for_read(path, history=True)
     if data is None:
         return 0
     if data == 2:
         return 2
     print_stats(data)
+    return 0
+
+
+# =============================================================================
+# archive - closed findings leave the live queue, whole
+# =============================================================================
+
+def cmd_archive(args) -> int:
+    path = _queue_path(args)
+    if path.name != QUEUE_REL.name:
+        print(f"[FAIL] nothing archived - only {QUEUE_REL.name} has an archive, not {path.name}.",
+              file=sys.stderr)
+        return 1
+    busy = live_run(path)
+    if busy:
+        print(f"[OK] nothing archived - {busy}.")
+        return 0
+    if not path.is_file():
+        print("[OK] nothing to archive - no findings queue yet.")
+        return 0
+    vf = validator_module()
+    try:
+        data = load_findings(path)
+    except (OSError, yaml.YAMLError, ValueError) as e:
+        print(f"[FAIL] nothing archived - cannot read {path}: {e}", file=sys.stderr)
+        return 2
+    # a copy: the validator rewrites legacy spellings in place, and entries move unchanged
+    _doc, errors, _warns = vf.validate_raw(copy.deepcopy(data), str(path), queue_path=path)
+    if errors:
+        print(f"[FAIL] nothing archived - the queue fails validation ({len(errors)} problem(s)); "
+              f"fix it first. First problem: {errors[0]}", file=sys.stderr)
+        return 1
+    moving = movable(data["findings"])
+    if not moving:
+        print("[OK] nothing to archive - no closed finding is ready to move.")
+        return 0
+    buckets: Dict[Path, List[Dict[str, Any]]] = {}
+    for f in moving:
+        buckets.setdefault(bucket_path(path, _fnd_num(_entry_id(f))), []).append(f)
+    folder = archive_dir(path)
+    if not _inside(folder, path.parent) or not all(_inside(b, folder) for b in buckets):
+        print(f"[FAIL] nothing archived - {folder} or one of its buckets is a link that leads "
+              f"elsewhere.", file=sys.stderr)
+        return 1
+    try:
+        merged: Dict[Path, List[Dict[str, Any]]] = {}
+        for bucket, entries in buckets.items():   # every bucket is read before the first write
+            rows = {_entry_id(f): f for f in load_bucket(bucket)}
+            rows.update({_entry_id(f): f for f in entries})
+            merged[bucket] = sorted(rows.values(), key=lambda f: _fnd_num(_entry_id(f)))
+        for bucket, rows_out in merged.items():
+            write_bucket(bucket, rows_out)
+        for bucket, entries in buckets.items():
+            back = {_entry_id(f): f for f in load_bucket(bucket)}
+            if any(back.get(_entry_id(f)) != f for f in entries):
+                raise ValueError(f"{bucket}: what reads back differs from what was written")
+        data["last_ids"]["FND"] = next_fnd(data) - 1   # counted before the entries leave
+        gone = {_entry_id(f) for f in moving}
+        data["findings"] = [f for f in data["findings"] if _entry_id(f) not in gone]
+        dump_findings(data, path)
+    except (OSError, yaml.YAMLError, ValueError) as e:
+        print(f"[FAIL] not archived - no finding left the queue: {e}", file=sys.stderr)
+        return 2
+    print(f"[OK] archived {len(moving)} closed finding(s) to {folder} - {len(data['findings'])} "
+          f"stay in the queue; `findings.py list --id FND-NNN` still finds each.")
+    _refresh_statusboard(_owner_root(path, resolve_project_root(getattr(args, "project_root", None))))
+    return 0
+
+
+# =============================================================================
+# prune-run - an ended repair run's reports go; anything else is only listed
+# =============================================================================
+
+def _git(cwd: Path, *args: str) -> Optional[str]:
+    """git's stdout, or None when git is missing or refuses."""
+    try:
+        r = subprocess.run(["git", "--no-optional-locks", *args], cwd=str(cwd), capture_output=True)
+    except OSError:
+        return None
+    return r.stdout.decode("utf-8", "surrogateescape") if r.returncode == 0 else None
+
+
+def git_view(folder: Path) -> Tuple[set, set]:
+    """(tracked, safe) paths below `folder`, '/'-separated: what the index
+    tracks, and what HEAD holds exactly as it is on disk. No git, no repository
+    or no commit: nothing is safe."""
+    prefix = _git(folder, "rev-parse", "--show-prefix")
+    listed = _git(folder, "ls-files", "-z", "--full-name", "--", ".")
+    if prefix is None or listed is None:
+        return set(), set()
+    prefix = prefix.strip()
+
+    def below(paths) -> set:
+        return {p[len(prefix):] for p in paths if p.startswith(prefix)}
+
+    head = _git(folder, "ls-tree", "-r", "-z", "--name-only", "--full-name", "HEAD", "--", ".")
+    status = _git(folder, "status", "--porcelain=v1", "-z", "--untracked-files=all",
+                  "--no-renames", "--", ".")
+    tracked = below(listed.split("\0"))
+    if head is None or status is None:
+        return tracked, set()
+    dirty = below(entry[3:] for entry in status.split("\0") if len(entry) > 3)
+    return tracked, below(head.split("\0")) - dirty
+
+
+def _strings(value: Any):
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+    elif isinstance(value, str):
+        yield value
+
+
+def citing_texts(findings: List[Any]) -> List[Tuple[str, str]]:
+    """(fnd_id, all its text, '/'-separated) for every finding that still needs
+    what it names."""
+    return [(_entry_id(f), "\n".join(_strings(f)).replace("\\", "/")) for f in findings
+            if isinstance(f, dict) and f.get("status") in CITING_STATUSES]
+
+
+def cited_by(texts: List[Tuple[str, str]], *patterns: str) -> str:
+    return _join_ids([fid for fid, text in texts if any(re.search(p, text) for p in patterns)], 3)
+
+
+def _report_patterns(folder: str, name: str) -> Tuple[str, str, str]:
+    """How a finding names one report: by folder and name, by name alone, or by
+    naming the whole folder."""
+    n = re.escape(name)
+    return (rf"(?<![\w-]){folder}/{n}(?![\w-])",
+            rf"(?<![\w./-]){n}(?![\w-])",
+            rf"{RUN_DIRNAME}/{folder}(?![\w-])(?!/\w)")
+
+
+def _files_below(top: Path) -> List[Path]:
+    out: List[Path] = []
+    for root, dirs, files in os.walk(top):
+        dirs[:] = [d for d in dirs if _inside(Path(root) / d, Path(root))]
+        out += [Path(root) / f for f in files]
+    return out
+
+
+def _size(n: int) -> str:
+    return f"{n} B" if n < 1024 else (f"{n / 1024:.1f} KB" if n < 1024 ** 2 else f"{n / 1024 ** 2:.1f} MB")
+
+
+def _list_other(run_dir: Path, shown: str, texts: List[Tuple[str, str]], tracked: set) -> List[str]:
+    """One line per name under sdlc-repair/ that the skill did not write. Listed
+    only: the command that removes a folder is the user's to run."""
+    lines: List[str] = []
+    for entry in sorted(run_dir.iterdir()):
+        own = PRUNABLE.get(entry.name) or RUN_OWN.get(entry.name)
+        if own is not None and entry.is_dir():
+            if _inside(entry, run_dir):
+                others = [p.name for p in sorted(entry.iterdir())
+                          if not (p.is_file() and own.fullmatch(p.name))]
+                if others:
+                    lines.append(f"{entry.name}/: {len(others)} name(s) the skill did not write - "
+                                 f"{_join_ids(others, 6)}")
+            else:
+                lines.append(f"{entry.name}/: a link - not followed")
+            continue
+        if not _inside(entry, run_dir):
+            lines.append(f"{entry.name}: a link - not followed")
+            continue
+        files = _files_below(entry) if entry.is_dir() else [entry]
+        held = sum(1 for p in files if p.relative_to(run_dir).as_posix() in tracked)
+        label = entry.name + ("/" if entry.is_dir() else "")
+        line = (f"{label}: {len(files)} file(s), {_size(sum(p.stat().st_size for p in files))}, "
+                f"{held} tracked, {len(files) - held} untracked")
+        who = cited_by(texts, rf"(?<![\w-]){re.escape(entry.name)}(?![\w-])")
+        if who:
+            line += f" - kept: cited by {who}"
+        elif held and entry.is_dir():
+            line += f" - to remove: git rm -r {shlex.quote(f'{shown}/{entry.name}')}"
+            if held < len(files):
+                line += " (delete the untracked ones by hand)"
+        elif not held:
+            line += " - git holds no copy: delete by hand if unwanted"
+        lines.append(line)
+    return lines
+
+
+def cmd_prune_run(args) -> int:
+    path = _queue_path(args)
+    state_dir = path.parent
+    run_dir = state_dir / RUN_DIRNAME
+    busy = live_run(path)
+    if busy:
+        print(f"[OK] nothing pruned - {busy}.")
+        return 0
+    if not run_dir.is_dir():
+        print("[OK] nothing to prune - no repair run folder yet.")
+        return 0
+    if not _inside(run_dir, state_dir):
+        print(f"[OK] nothing pruned - {run_dir} is a link that leads elsewhere.")
+        return 0
+    try:
+        findings = load_all(path)["findings"]
+    except (OSError, yaml.YAMLError, ValueError) as e:
+        print(f"[FAIL] nothing pruned - the findings queue or its archive cannot be read: {e}",
+              file=sys.stderr)
+        return 2
+    status_of = {_entry_id(f): str(f.get("status")) for f in findings if isinstance(f, dict)}
+    texts = citing_texts(findings)
+    tracked, safe = git_view(run_dir)
+    removed = 0
+    kept: List[str] = []
+    for folder_name, pattern in PRUNABLE.items():
+        folder = run_dir / folder_name
+        if not folder.is_dir() or not _inside(folder, run_dir):
+            continue
+        for report in sorted(folder.iterdir()):
+            m = pattern.fullmatch(report.name)
+            if not m or not report.is_file() or not _inside(report, folder):
+                continue
+            rel = f"{folder_name}/{report.name}"
+            fid = m.group(1)
+            who = cited_by(texts, *_report_patterns(folder_name, report.name))
+            if who:
+                kept.append(f"{rel}: cited by {who}")
+            elif rel not in safe and status_of.get(fid) not in PRUNE_CLOSED:
+                kept.append(f"{rel}: git does not hold this copy and {fid} is "
+                            f"{status_of.get(fid, 'not in the queue')}")
+            elif args.dry_run:
+                removed += 1
+            else:
+                try:
+                    report.unlink()
+                    removed += 1
+                except OSError as e:
+                    kept.append(f"{rel}: could not be removed ({e})")
+    root = _owner_root(path, resolve_project_root(getattr(args, "project_root", None)))
+    try:
+        shown = run_dir.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        shown = run_dir.as_posix()
+    listed = _list_other(run_dir, shown, texts, tracked)
+    head = ("[OK] prune-run (dry run): would remove" if args.dry_run else "[OK] prune-run: removed")
+    print(f"{head} {removed} run report(s), kept {len(kept)} - a committed one stays in git: "
+          f"git log --all -- {shown}")
+    for line in kept[:20]:
+        print(f"  kept   {line}")
+    if len(kept) > 20:
+        print(f"  kept   (+{len(kept) - 20} more)")
+    for line in listed:
+        print(f"  listed {line}")
     return 0
 
 
@@ -2117,6 +2592,17 @@ def build_parser(argv=None) -> argparse.ArgumentParser:
     p = sub.add_parser("stats", help="Counts + suspected-vs-located matrix per raiser.")
     _add_global_opts(p, sub=True)
     p.set_defaults(func=cmd_stats)
+
+    p = sub.add_parser("archive", help="Move resolved findings out of the live queue into "
+                                       "sdlc-archive/ (whole, still found by list --id and reopen).")
+    _add_global_opts(p, sub=True)
+    p.set_defaults(func=cmd_archive)
+
+    p = sub.add_parser("prune-run", help="Remove an ended repair run's reports (git keeps the "
+                                         "committed ones); list every other name, delete none.")
+    p.add_argument("--dry-run", action="store_true", help="Say what would go; change nothing.")
+    _add_global_opts(p, sub=True)
+    p.set_defaults(func=cmd_prune_run)
     return ap
 
 

@@ -7,6 +7,16 @@ fix, so each entry's one-line summary is the answer to "did a later
 version address this?". Newest first; the top version must equal the
 `skill_version` at the end of `SKILL.md` (`lint_skill_versions.py`).
 
+## 1.32 (2026-12-23) — the validator parses with libyaml and writes UTF-8 whatever the console; reconcile reads old against new body for a unit the system tests run
+
+Loader (ledger IMP-324): the validator parses with libyaml where installed and falls back to the pure-Python loader, whose error quotes the line, when it is not or when the parse fails. A tab that only the pure-Python loader refused now passes. Pin: `lint_output_style.py`.
+
+Streams (ledger IMP-336): stdout and stderr are UTF-8 whatever the console's code page. One arrow in a warning used to turn exit 0 into exit 1 on a cp1252 console. Pins: `lint_output_style.py`, `lint_selftest.py`.
+
+Reconcile step 4 (ledger IMP-333) explains the mark `[runs here, not named]`: compare old and new body, and make a card only where they contradict a test. Pin: setup's `_smoke/index_selftest.py`.
+
+Reconcile step 4 (ledger IMP-332) also reads the report's one line of changed items that carry no mark and still owe a question; a container shard is never owed a far edge or another container's block. Pin: setup's `_smoke/index_selftest.py`.
+
 ## 1.31 (2026-11-15) — the schema templates state that contract fields carry today's behaviour only
 
 The schema template states the contract-field rule in one comment line: a contract field states today's behaviour only, and change history goes to `metadata.changelog`. Comment only - no validator change. The check that finds existing history is repair's `history_scan.py` (one pattern for every artifact family), not a copy in this validator. Ledger IMP-282.

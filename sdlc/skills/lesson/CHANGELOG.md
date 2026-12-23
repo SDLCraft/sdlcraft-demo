@@ -7,6 +7,12 @@ fix, so each entry's one-line summary is the answer to "did a later
 version address this?". Newest first; the top version must equal the
 `skill_version` at the end of `SKILL.md` (`lint_skill_versions.py`).
 
+## 1.23 (2026-12-23) — the lessons helper parses with libyaml; closed lessons and old run records move to an archive
+
+`lessons.py` parses with libyaml's loader where installed (ledger IMP-342), and the check that a lesson's file sits in another skill's folder takes that folder from the path itself instead of listing every skill for each lesson (ledger IMP-345). `record-run` reports `digest_unread`, the number of units recorded without the digest's receipt word (ledger IMP-341). Pins: `_smoke/lessons_selftest.py`, `_smoke/collect_selftest.py`.
+
+Lessons archive (ledger IMP-343): `record-run` ends by moving finished lessons (closed, dated by a verdict, fix installed, and reported or never to be reported) to `.claude/skills-state/sdlc-archive/lessons-NNN.yaml`, and run records beyond the newest 50 to `lesson-runs-YYYY.yaml`. Next id, recurrence, `list`, `export`, `validate` and `reconcile` read both files; a lesson that recurs comes back to the queue. `lessons.py archive` does the move alone. On copies of two projects' queues: 401 KB to 49 KB, and 20 KB to 7 KB, nothing lost. Pins: `_smoke/lessons_selftest.py`, `_smoke/collect_selftest.py`.
+
 ## 1.22 (2026-11-01) — the close states the real staged set: queue, marker, the regenerated board files and what the run wrote after begin
 
 Step 5 said 'only the lessons queue and the marker', which hid the run delta. The helper now owns the two board files regardless of `begin` (setup 1.34, ledger IMP-302). That one reported run skipped `begin` is inferred from a probe, not proven; the fix does not depend on the cause.

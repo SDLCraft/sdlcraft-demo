@@ -35,10 +35,25 @@
 # Plugin file -> LSN, and `where.file` names that file. Full doctrine:
 # sdlc/skills/lesson/references/lessons-capture.md
 #
+# ARCHIVE: this file holds what someone can still act on. `record-run` moves
+# finished items, whole and unchanged, to `sdlc-archive/` beside it:
+#   lessons-NNN.yaml        {archive_of: sdlc-lessons.yaml, lessons: [...]}
+#                           200 ids per file, NNN = (n-1)//200. A lesson moves
+#                           once a verdict closed it (`verdict_at`), its fix is
+#                           installed here (wontfix, dismissed: any), it was
+#                           sent (or this project shares nothing) and no live
+#                           lesson names it in `resembles`.
+#   lesson-runs-YYYY.yaml   {archive_of: sdlc-lessons.yaml, runs: [...]}
+#                           every sent run but the newest 50, by finished_at.
+# `add`, `list`, `export`, `validate` and `reconcile` read both. A lesson that
+# recurs, or whose verdict changes, comes back here. An id in both files (an
+# interrupted move) counts as live.
+#
 # ID families this artifact OWNS (writer-managed counter in `last_ids`):
 #   * LSN-NNN — one per lesson. Stable for the lesson's lifetime; never
 #               renumbered or deleted. Counter reconciliation on append: take
-#               max(last_ids.LSN, highest LSN-NNN present) and increment.
+#               max(last_ids.LSN, highest LSN-NNN here or archived) and
+#               increment.
 # Ids it REFERENCES (never invents):
 #   * FND-NNN — findings whose diagnosis surfaced the lesson (related_findings)
 #
@@ -152,7 +167,8 @@ runs:                                      # REQUIRED — list[Run]; may be empt
                                            #   themes_completed/skipped/todo,
                                            #   ids_minted; code: units_done,
                                            #   heals, escalations, failed,
-                                           #   findings_raised), plus any
+                                           #   findings_raised,
+                                           #   digest_unread), plus any
                                            #   --metric key=value facts the
                                            #   calling skill passed (setup:
                                            #   targets_written, own_toolchain,

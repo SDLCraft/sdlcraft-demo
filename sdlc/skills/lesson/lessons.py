@@ -29,6 +29,11 @@ Subcommands:
                 keyed by this project's opaque id; --plugin-root names the
                 plugin outside a skill run). record-run does this at every
                 close, so it is rarely typed by hand.
+    archive     move finished lessons (closed by a verdict, fix installed,
+                already sent) and all but the newest 50 run records to
+                .claude/skills-state/sdlc-archive/. record-run does this at
+                every close. list, export, validate and add read both places,
+                and a lesson that recurs comes back to the queue.
     export      sanitized report for the skillset owner (--format md|json,
                 --out FILE to write it, --send to mail it now).
     consent     read or set this project's telemetry mode (off|ask|auto).
@@ -124,6 +129,11 @@ except ImportError:  # pragma: no cover
 
 QUEUE_REL = Path(".claude/skills-state/sdlc-lessons.yaml")
 MARKER_REL = Path(".claude/sdlc/sdlc-plugin.json")
+# Finished items leave the queue for this folder beside it (CLAUDE.md 21):
+# `lessons-NNN.yaml` holds 200 ids each, `lesson-runs-YYYY.yaml` a year of runs.
+ARCHIVE_DIRNAME = "sdlc-archive"
+LESSON_BUCKET = 200
+KEEP_RUNS = 50  # the newest run records that stay in the queue
 STATE_REL_TMPL = ".claude/skills-state/sdlc-{skill}.state.yaml"
 
 LSN_RE = re.compile(r"^LSN-\d{3,}$")
@@ -283,10 +293,17 @@ def _norm_generalizes(value):
     return value
 
 
+def yaml_load(text: str):
+    """The safe loader, through libyaml when this PyYAML has it. Same resolver,
+    same result, about ten times faster: every `add`, `list` and `record-run`
+    parses the whole queue."""
+    return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+
+
 def load_queue(path: Path) -> dict:
     if not path.is_file():
         return _empty_queue()
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw = yaml_load(path.read_text(encoding="utf-8"))
     if raw is None:
         return _empty_queue()
     if not isinstance(raw, dict):
@@ -399,8 +416,184 @@ def dump_queue(doc: dict, path: Path) -> None:
     lines.append("lessons:")
     lessons = [_ordered(l, LESSON_KEYS) for l in doc.get("lessons", [])]
     _emit(lessons, 1, lines) if lessons else lines.append("lessons: []") or lines.pop(-2)
+    _write_atomic(path, lines)
+
+
+def _write_atomic(path: Path, lines: "list[str]") -> None:
+    """Whole file or old file, never half of one."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    os.replace(tmp, path)
+
+
+# =============================================================================
+# The archive. A closed lesson whose fix is installed, and a run record the
+# maintainer already has, is history: nobody acts on it, and every close would
+# parse and rewrite it. Readers of history take `with_archive`, readers of live
+# work take the queue. An id in both files (a move that was interrupted) counts
+# as live.
+# =============================================================================
+
+_ARCHIVE_ID = {"lessons": "lsn_id", "runs": "session_id"}
+_ARCHIVE_GLOB = {"lessons": "lessons-*.yaml", "runs": "lesson-runs-*.yaml"}
+
+
+def _archive_file(kind: str, entry: dict) -> str:
+    if kind == "runs":
+        return f"lesson-runs-{str(entry.get('finished_at'))[:4]}.yaml"
+    number = int(str(entry["lsn_id"]).split("-")[1])
+    return f"lessons-{(number - 1) // LESSON_BUCKET:03d}.yaml"
+
+
+def _read_archive_file(path: Path, kind: str, queue_name: str) -> "list[dict]":
+    """Its entries; [] for a file another queue owns. ValueError names a file
+    that cannot be read, because a mover must never rewrite one it misread."""
+    try:
+        doc = yaml_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as e:
+        raise ValueError(f"cannot read {path}: {' '.join(str(e).split())[:200]}") from e
+    if isinstance(doc, dict) and doc.get("archive_of") not in (None, queue_name):
+        return []
+    entries = doc.get(kind) if isinstance(doc, dict) else None
+    if not isinstance(entries, list):
+        raise ValueError(f"cannot read {path}: it holds no list of {kind}")
+    for entry in entries:
+        if isinstance(entry, dict) and "generalizes" in entry:
+            entry["generalizes"] = _norm_generalizes(entry["generalizes"])
+    return [e for e in entries if isinstance(e, dict) and e.get(_ARCHIVE_ID[kind])]
+
+
+def load_archive(queue_path: Path) -> dict:
+    """{"lessons": [...], "runs": [...]} from the folder beside the queue."""
+    queue_path = Path(queue_path)
+    folder = queue_path.parent / ARCHIVE_DIRNAME
+    out: dict = {"lessons": [], "runs": []}
+    if folder.is_dir():
+        for kind, pattern in _ARCHIVE_GLOB.items():
+            for path in sorted(folder.glob(pattern)):
+                out[kind] += _read_archive_file(path, kind, queue_path.name)
+    return out
+
+
+def _lsn_number(lesson) -> int:
+    m = LSN_RE.match(str(lesson.get("lsn_id", ""))) if isinstance(lesson, dict) else None
+    return int(m.group(0).split("-")[1]) if m else 0
+
+
+def with_archive(queue: dict, archive: dict) -> dict:
+    """The queue as it would read had nothing been moved: lessons by number,
+    runs with the archived ones first."""
+    live = {k: {str(e.get(_ARCHIVE_ID[k])) for e in queue[k] if isinstance(e, dict)}
+            for k in _ARCHIVE_ID}
+    old = {k: [e for e in archive[k] if str(e[_ARCHIVE_ID[k]]) not in live[k]] for k in _ARCHIVE_ID}
+    if not old["lessons"] and not old["runs"]:
+        return queue
+    lessons = sorted(old["lessons"] + queue["lessons"], key=_lsn_number)
+    return {**queue, "lessons": lessons, "runs": old["runs"] + queue["runs"]}
+
+
+def _dump_archive_file(path: Path, kind: str, entries: "list[dict]", queue_name: str) -> None:
+    """Write one file and read it back; an empty one is removed instead."""
+    if not entries:
+        path.unlink(missing_ok=True)
+        return
+    keys = LESSON_KEYS if kind == "lessons" else RUN_KEYS
+    lines = ["# GENERATED by lessons.py - never hand-edit. Finished items moved out of",
+             f"# {queue_name}; `lessons.py list` reads both files.",
+             f"archive_of: {queue_name}", f"{kind}:"]
+    _emit([_ordered(e, keys) for e in entries], 1, lines)
+    _write_atomic(path, lines)
+
+    def plain(rows):
+        return json.dumps(rows, default=str, sort_keys=True)
+
+    if plain(_read_archive_file(path, kind, queue_name)) != plain(entries):
+        raise ValueError(f"{path} does not read back as it was written")
+
+
+def _change_archive(queue_path: Path, kind: str, put=(), drop=()) -> None:
+    """Add or replace `put`, take out the ids in `drop`, touching only the
+    files concerned."""
+    key, folder = _ARCHIVE_ID[kind], Path(queue_path).parent / ARCHIVE_DIRNAME
+    gone = {str(i) for i in drop} | {str(e[key]) for e in put}
+    files: "dict[Path, list]" = {}
+    for path in sorted(folder.glob(_ARCHIVE_GLOB[kind])) if folder.is_dir() else []:
+        entries = _read_archive_file(path, kind, Path(queue_path).name)
+        if any(str(e[key]) in gone for e in entries):
+            files[path] = [e for e in entries if str(e[key]) not in gone]
+    for entry in put:
+        path = folder / _archive_file(kind, entry)
+        if path not in files:
+            files[path] = (_read_archive_file(path, kind, Path(queue_path).name)
+                           if path.is_file() else [])
+        files[path].append(entry)
+    order = _lsn_number if kind == "lessons" else (lambda r: str(r.get("finished_at")))
+    for path, entries in files.items():
+        _dump_archive_file(path, kind, sorted(entries, key=order), Path(queue_path).name)
+
+
+def is_finished(lesson: dict, installed: "str | None") -> bool:
+    """Closed by a verdict, and nothing is left to do in this project: a fix
+    that /sdlc:setup has not installed yet is still something to act on."""
+    if lesson.get("status") not in CLOSED_STATUSES or not lesson.get("verdict_at"):
+        return False
+    if lesson["status"] != "resolved":
+        return True
+    fixed_in = lesson.get("fixed_in")
+    return bool(fixed_in and installed and not _version_older(installed, fixed_in))
+
+
+def archive_finished(root: Path) -> dict:
+    """Move finished lessons and old runs out of the queue. Returns
+    {lessons: n, runs: n}. The archive is written and read back first, the
+    queue shrinks after it, so an interruption leaves an entry twice, never
+    nowhere. Raises OSError / ValueError / YAMLError with nothing lost."""
+    queue_path = Path(root) / QUEUE_REL
+    none = {"lessons": 0, "runs": 0}
+    queue = load_queue(queue_path)
+    if file_version_ahead(queue):
+        return none
+    installed = installed_plugin_version(root)
+    # An unsent entry waits for the batch, unless this project shares nothing.
+    unshared = telemetry_config(root)["mode"] == "off"
+    entries = [l for l in queue["lessons"] if isinstance(l, dict)]
+    moving = {str(l.get("lsn_id")): l for l in entries
+              if _lsn_number(l) and is_finished(l, installed) and (unshared or l.get("sent_at"))}
+    # A lesson that a live one names stays readable beside it.
+    while True:
+        named = {str((l.get("resembles") or {}).get("lsn_id")) for l in entries
+                 if str(l.get("lsn_id")) not in moving and isinstance(l.get("resembles"), dict)}
+        if not named & set(moving):
+            break
+        for lsn_id in named:
+            moving.pop(lsn_id, None)
+    dated = sorted((r for r in queue["runs"] if isinstance(r, dict) and r.get("session_id")
+                    and _parse_iso(r.get("finished_at"))),
+                   key=lambda r: str(r["finished_at"]), reverse=True)
+    runs = [r for r in dated[KEEP_RUNS:] if unshared or r.get("sent_at")]
+    if not moving and not runs:
+        return none
+    _change_archive(queue_path, "lessons", put=list(moving.values()))
+    _change_archive(queue_path, "runs", put=runs)
+    left = {id(e) for e in [*moving.values(), *runs]}
+    queue["lessons"] = [l for l in queue["lessons"] if id(l) not in left]
+    queue["runs"] = [r for r in queue["runs"] if id(r) not in left]
+    # The counter leaves with nothing: it must stay above every id that moved.
+    top = max([int(queue["last_ids"].get("LSN") or 0), *(_lsn_number(l) for l in moving.values())])
+    queue["last_ids"]["LSN"] = top
+    dump_queue(queue, queue_path)
+    return {"lessons": len(moving), "runs": len(runs)}
+
+
+def moved_line(moved: dict) -> str:
+    parts = []
+    if moved["lessons"]:
+        parts.append(f"{moved['lessons']} closed lesson(s)")
+    if moved["runs"]:
+        parts.append(f"{moved['runs']} old run record(s)")
+    return (f"{' and '.join(parts)} moved to {QUEUE_REL.parent.as_posix()}/{ARCHIVE_DIRNAME}/ - "
+            f"`list` still shows them")
 
 
 def _ordered(mapping: dict, key_order) -> dict:
@@ -421,7 +614,7 @@ def parse_state(path: Path, session_key: "str | None"):
     """Return (doc, session_record, shape) or (None, None, None)."""
     if not path.is_file():
         return None, None, None
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw = yaml_load(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         return None, None, None
     if isinstance(raw.get("sessions"), dict) and raw["sessions"]:
@@ -505,6 +698,14 @@ def _derive_metrics(doc: dict, record: dict, shape: str, finished_at: str) -> di
                     1
                     for t in tasks.values()
                     if isinstance(t, dict) and t.get("status") == "failed"
+                ),
+            )
+            metrics.setdefault(
+                "digest_unread",
+                sum(
+                    1
+                    for t in tasks.values()
+                    if isinstance(t, dict) and t.get("digest_receipt") == "missing"
                 ),
             )
         components = doc.get("components_done")
@@ -843,20 +1044,19 @@ def find_prefix_skill(plugin_root, skill, where_file):
     if not plugin_root:
         return None
     f = str(where_file or "").replace("\\", "/")
-    own = str(skill or "")
     skills_dir = Path(plugin_root) / "skills"
-    try:
-        names = sorted(p.name for p in skills_dir.iterdir() if p.is_dir())
-    except OSError:
-        return None
-    for name in names:
-        if name == own:
+    # The path itself says which folder it could name; the folders are listed
+    # only to confirm a file that exists, so an ordinary path costs no listing.
+    for head in ("sdlc/skills/", "skills/", ""):
+        name, _, rest = f[len(head):].partition("/") if f.startswith(head) else ("", "", "")
+        if not name or not rest or name == str(skill or ""):
             continue
-        for prefix in (f"sdlc/skills/{name}/", f"skills/{name}/", f"{name}/"):
-            if f.startswith(prefix) and len(f) > len(prefix):
-                rest = f[len(prefix):]
-                if (skills_dir / name / rest).exists():
-                    return name, rest
+        try:
+            if (skills_dir / name / rest).exists() and any(
+                    p.name == name and p.is_dir() for p in skills_dir.iterdir()):
+                return name, rest
+        except OSError:
+            continue
     return None
 
 
@@ -1096,7 +1296,7 @@ def project_ids(root: Path) -> "set[str]":
 
 
 def load_verdicts(path: Path) -> "list[dict]":
-    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    raw = yaml_load(path.read_text(encoding="utf-8")) or {}
     rows = raw.get("rows") if isinstance(raw, dict) else None
     return [r for r in (rows or [])
             if isinstance(r, dict) and r.get("project") and r.get("lsn_id")]
@@ -1138,14 +1338,25 @@ def reconcile(root: Path, plugin_root, today: "str | None" = None) -> dict:
         out.update(status="newer", problem=newer_queue_line(out["queue"], ahead))
         return out
     named = [l for l in queue["lessons"] if isinstance(l, dict) and str(l.get("lsn_id")) in mine]
-    if not named:
+    # A verdict can change after its lesson was archived. An archive that cannot
+    # be read leaves the live lessons to their verdicts.
+    live_ids = {str(l.get("lsn_id")) for l in queue["lessons"] if isinstance(l, dict)}
+    try:
+        old = [l for l in load_archive(out["queue"])["lessons"]
+               if str(l["lsn_id"]) in mine and str(l["lsn_id"]) not in live_ids]
+    except ValueError:
+        old = []
+    changed_old = []
+    if not named and not old:
         out["status"] = "no-rows"
         return out
     out["status"] = "ok"
     stamped: "dict[str, int]" = {}
     stamped_ids: "dict[str, list[str]]" = {}
-    for lesson in named:
+    for lesson in named + old:
         result = apply_verdict(lesson, mine[str(lesson["lsn_id"])], today)
+        if result and result != "reopened" and str(lesson["lsn_id"]) not in live_ids:
+            changed_old.append(lesson)
         if result == "reopened":
             out["reopened"] += 1
             # The ids, with the verdict they recurred after: a count alone
@@ -1164,9 +1375,14 @@ def reconcile(root: Path, plugin_root, today: "str | None" = None) -> dict:
     out["stamped_ids"] = stamped_ids
     if stamped:
         queue["last_updated"] = _iso_utc_now()
+        installed = installed_plugin_version(root)
+        back = [l for l in changed_old if not is_finished(l, installed)]
+        queue["lessons"] = sorted(queue["lessons"] + back, key=_lsn_number)
         try:
             dump_queue(queue, out["queue"])
-        except OSError as e:
+            _change_archive(out["queue"], "lessons", drop=[l["lsn_id"] for l in back],
+                            put=[l for l in changed_old if is_finished(l, installed)])
+        except (OSError, ValueError) as e:
             out.update(status="unreadable", problem=str(e))
             return out
         out["written"] = True
@@ -2137,6 +2353,18 @@ def cmd_record_run(args) -> int:
         ),
         None,
     )
+    from_archive = False
+    if existing is None:
+        # A session resumed after its record was archived: take the record back,
+        # so `resumes` keeps counting and the session stays one record.
+        try:
+            existing = next((r for r in load_archive(queue_path)["runs"]
+                             if r["session_id"] == run["session_id"]), None)
+        except ValueError:
+            existing = None
+        if existing is not None:
+            queue["runs"].append(existing)
+            from_archive = True
     if existing is not None:
         if resumes is not None:
             run["resumes"] = resumes
@@ -2154,7 +2382,9 @@ def cmd_record_run(args) -> int:
     queue["last_updated"] = finished_at
     try:
         dump_queue(queue, queue_path)
-    except OSError as e:
+        if from_archive:
+            _change_archive(queue_path, "runs", drop=[run["session_id"]])
+    except (OSError, ValueError) as e:
         print(f"[FAIL] cannot write {queue_path}: {e}", file=sys.stderr)
         return 2
     print(
@@ -2181,6 +2411,31 @@ def cmd_record_run(args) -> int:
     # nothing when nothing is due, so the network is touched at most once a week
     # per project - and never at all unless this project opted in.
     flush(root, quiet=True)
+    # Last, so that what this close stamped or sent can leave with it.
+    try:
+        moved = archive_finished(root)
+    except (OSError, ValueError, yaml.YAMLError) as e:
+        print(f"Check: no finished lesson was archived - {e}. Nothing is lost; the run record "
+              f"above is written.")
+    else:
+        if any(moved.values()):
+            print(f"Archive: {moved_line(moved)}.")
+            _refresh_statusboard(root)
+    return 0
+
+
+def cmd_archive(args) -> int:
+    root = resolve_project_root(args.project_root)
+    try:
+        moved = archive_finished(root)
+    except (OSError, ValueError, yaml.YAMLError) as e:
+        print(f"[FAIL] nothing moved - {e}", file=sys.stderr)
+        return 2
+    if not any(moved.values()):
+        print("[OK] nothing to move - every lesson and run in the queue is open, new or unsent.")
+        return 0
+    print(f"[OK] {moved_line(moved)}.")
+    _refresh_statusboard(root)
     return 0
 
 
@@ -2304,8 +2559,15 @@ def cmd_add(args) -> int:
         print(f"[FAIL] lesson not recorded - {newer_queue_line(queue_path, ahead)}")
         return 4
 
+    # Closed lessons are matched too, and most of them sit in the archive.
+    try:
+        old = load_archive(queue_path)
+    except ValueError as e:
+        print(f"Check: {e} - a repeat of a lesson archived there is not recognized.")
+        old = {"lessons": [], "runs": []}
+    history = with_archive(queue, old)
     highest = 0
-    for lesson in queue["lessons"]:
+    for lesson in history["lessons"]:
         m = LSN_RE.match(str(lesson.get("lsn_id", "")))
         if m:
             highest = max(highest, int(lesson["lsn_id"].split("-")[1]))
@@ -2376,7 +2638,7 @@ def cmd_add(args) -> int:
     prior, score = None, 0.0
     near_lesson, near_score = None, 0.0
     if not getattr(args, "allow_duplicate", False):
-        match, near_miss = find_recurrence(queue, lesson, plugin_root=plugin_root)
+        match, near_miss = find_recurrence(history, lesson, plugin_root=plugin_root)
         if match is not None:
             prior, score = match
         if near_miss is not None:
@@ -2422,9 +2684,14 @@ def cmd_add(args) -> int:
         reopen_reason = _closed_reason(prior) if reopening else None
         stamp_recurrence(prior, lesson)
         queue["last_updated"] = lesson["raised_at"]
+        archived = not any(l is prior for l in queue["lessons"])
+        if archived:
+            queue["lessons"] = sorted(queue["lessons"] + [prior], key=_lsn_number)
         try:
             dump_queue(queue, queue_path)
-        except OSError as e:
+            if archived:
+                _change_archive(queue_path, "lessons", drop=[prior["lsn_id"]])
+        except (OSError, ValueError) as e:
             print(f"[FAIL] cannot write {queue_path}: {e}", file=sys.stderr)
             return 2
         if reopening:
@@ -2492,10 +2759,15 @@ def _load_for_read(path: Path):
         print(f"[OK] no lessons queue at {path} - nothing recorded yet.")
         return None
     try:
-        return load_queue(path)
+        queue = load_queue(path)
     except (OSError, yaml.YAMLError, ValueError) as e:
         print(f"[FAIL] cannot parse {path}: {e}", file=sys.stderr)
         return 2
+    try:
+        return with_archive(queue, load_archive(path))
+    except ValueError as e:
+        print(f"Check: {e} - the lessons archived there are missing below.", file=sys.stderr)
+        return queue
 
 
 def cmd_list(args) -> int:
@@ -2911,6 +3183,11 @@ def cmd_validate(args) -> int:
         print(f"[FAIL] not checked - {newer_queue_line(path, ahead)}")
         print_next("run validate again after /sdlc:setup has updated the helper.")
         return 4
+    try:
+        queue = with_archive(queue, load_archive(path))
+    except ValueError as e:
+        print(f"[FAIL] {e}", file=sys.stderr)
+        return 2
     errors = _check_queue(queue)
     if errors:
         print(
@@ -3096,6 +3373,10 @@ def main(argv=None) -> int:
     p.add_argument("--plugin-root", default=None,
                    help="The installed plugin's folder (default: the skill running now).")
     p.set_defaults(func=cmd_reconcile)
+
+    p = sub.add_parser("archive", help="Move finished lessons and old run records out of the "
+                                       "queue. record-run does this at every skill close.")
+    p.set_defaults(func=cmd_archive)
 
     p = sub.add_parser("export", help="Sanitized report for the skillset owner.")
     p.add_argument("--format", default="md", choices=("md", "json"))

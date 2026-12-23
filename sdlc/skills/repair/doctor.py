@@ -1150,6 +1150,7 @@ def emit_findings(path: Path, checks: List[Check], docs: Path,
     """
     try:
         data = fq.load_findings(path)
+        history = fq.load_all(path)   # plus the archive: a resolved finding moves there
     except (OSError, yaml.YAMLError, ValueError) as e:
         return 0, 0, f"cannot read {path}: {e}"
     seen = {
@@ -1164,7 +1165,7 @@ def emit_findings(path: Path, checks: List[Check], docs: Path,
     # the failing check is held exactly like an open finding's, and the
     # `reopen` hint (--provenance) stays the only new thing this run says
     # about it, never a second, handoff-less finding (ledger IMP-158).
-    owed.update(resolved_stale_registry(docs, data)[0])
+    owed.update(resolved_stale_registry(docs, history)[0])
     entries: List[Dict[str, Any]] = []
     held = 0
     for c in checks:
@@ -1449,7 +1450,7 @@ def provenance_report(docs: Path, findings_path: Optional[Path]
     hints: List[str] = []
     if findings_path and findings_path.is_file():
         try:
-            data = fq.load_findings(findings_path)
+            data = fq.load_all(findings_path)   # the reopen watch covers archived findings
         except (OSError, yaml.YAMLError, ValueError):
             data = {"findings": []}
         for f in data.get("findings") or []:

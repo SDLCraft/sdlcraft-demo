@@ -64,6 +64,15 @@ except ImportError:  # pragma: no cover - exercised only without pyyaml
     raise SystemExit(3)
 
 
+def load_yaml(text):
+    """libyaml when installed. A broken file is parsed again in pure Python,
+    whose error quotes the line."""
+    try:
+        return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    except yaml.YAMLError:
+        return yaml.load(text, Loader=yaml.SafeLoader)
+
+
 RGB = Tuple[float, float, float]
 
 # WCAG 2.x minimums by use. A pair may raise its own minimum (e.g. 7.0 for
@@ -505,6 +514,11 @@ def lint(doc: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except Exception:
+            pass
     parser = argparse.ArgumentParser(
         description="Check a DESIGN__tokens.yaml against the design quality floors.")
     parser.add_argument("--path", type=Path, default=Path("docs", "DESIGN__tokens.yaml"),
@@ -513,7 +527,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="print the machine-readable report instead of the summary")
     args = parser.parse_args(argv)
     try:
-        doc = yaml.safe_load(args.path.read_text(encoding="utf-8"))
+        doc = load_yaml(args.path.read_text(encoding="utf-8"))
     except OSError as e:
         print(f"ERROR: cannot read {args.path}: {e}", file=sys.stderr)
         return 2

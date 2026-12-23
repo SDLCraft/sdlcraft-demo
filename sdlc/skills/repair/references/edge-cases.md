@@ -182,8 +182,9 @@ read for what it is:
 
 - **EXIT mid-triage** → persist the state file with `status: aborted`, leave
   every unresolved finding as it was, and confirm which artifacts were already
-  edited. Findings already resolved stay resolved — the queue is append-only and
-  resolutions are audit records, not a transaction. Then drain `lesson_notes`
+  edited. Findings already resolved stay resolved — a finding is never deleted (a
+  resolved one moves, whole, to the archive) and resolutions are audit records,
+  not a transaction. Then drain `lesson_notes`
   (one `lessons.py add` per note that survives the self-review) and run
   `python .claude/sdlc/lessons.py record-run --skill repair --outcome aborted`
   (skip silently if the helper is absent) — an aborted run that records

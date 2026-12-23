@@ -52,7 +52,9 @@ Usage
                                              #   upstreams moved, in the order to
                                              #   reconcile them, each with its
                                              #   owning skill's --reconcile command
-                                             #   (exit 1 when any is stale)
+                                             #   (exit 1 when any is stale); each row
+                                             #   names the upstreams that owe only a
+                                             #   re-stamp
     python docs_index.py --items <upstream>  # every item the upstream defines
                                              #   with its body hash (what --stamp
                                              #   records; --json for a mapping)
@@ -138,6 +140,19 @@ Text-level on purpose: ``read_text`` normalises line endings, so a CRLF checkout
 and an LF checkout of the same file hash the same. Every skill that records a
 provenance hash reads it from ``INDEX.yaml`` or calls ``--hash`` — never a raw
 ``sha256(bytes)`` of its own, which differs on CRLF.
+
+Capability version: 16 (``--drift`` and ``--stale`` read one comparison per
+provenance pair: a ``--stale`` row names the pairs that owe only a re-stamp
+(``restamp_only_upstreams``, in text ``... moved, re-stamp only``), a sha-only
+stamp is recovered from git under ``--stale`` too, and the changelog mark fires
+on a recovered revision. On a container shard a changed edge is marked only
+when it touches that container or the file writes ``<from>-><to>`` out. In the
+system ``TEST-STRATEGY.yaml`` a changed or removed unit or failure mode of a
+container its tests run is marked ``[runs here, not named]``. A reviewed
+upstream names, on one line, the changed and removed items that carry no mark
+and still owe one question. An older install printed ``re-stamp only`` over a
+sha-only move whose changelog names the reader, and over a changed contract
+under a system test.)
 
 Capability version: 15 (``--stamp`` names every upstream it newly adds to a record
 that already held others - a ``newly recorded: <file>`` row and an ``added`` key in
@@ -253,7 +268,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-CAPABILITY_VERSION = 15
+CAPABILITY_VERSION = 16
 
 
 # =============================================================================
@@ -3590,30 +3605,58 @@ def _changelog_names_target(newer: "list[str]", target_name: str) -> bool:
 
 _FLAGGED_MARKS = ("[changelog names this file]", "[changelog names this file, not this item]",
                   "[deferred here]")
+# A unit or failure mode of a container the system tests run, which no test
+# names: a body to read, not a reference.
+_RUNS_MARK = "runs here, not named"
+_INVOLVES_RE = re.compile(r"""(?:^|[\s{,])["']?involves_containers["']?:\s*(?P<rest>.*)$""")
+
+
+def _involved_containers(lines: "list[str]", skip: "list[tuple[int, int]]") -> "set[str]":
+    """Every value of every ``involves_containers`` field outside ``skip`` -
+    the containers a test file's tests run."""
+    out: "set[str]" = set()
+    for i, line in enumerate(lines):
+        m = _INVOLVES_RE.search(line)
+        if m is None or _in_ranges(i + 1, skip):
+            continue
+        rest = m.group("rest").strip()
+        if rest.startswith("["):
+            j = i + 1
+            while "]" not in rest and j < len(lines):
+                rest += " " + lines[j].strip()
+                j += 1
+        values = _parse_inline_values(rest)
+        if not values and (not rest or rest.startswith("#")):
+            values = _block_seq_values(lines, i, line.index("involves_containers"))
+        out.update(values)
+    return out
 
 
 def _mark_tail(marked: "list[tuple[str, bool]]") -> str:
     """The family tail over ``mark()`` results: how many marks are a REFERENCE
     or a cite in this file, plus - only when there are any - how many are
-    flagged by the upstream's changelog or by a standing deferral, which
-    nobody referenced (ledger IMP-246: counting them as "referenced or cited"
-    was false). The two old literals stay verbatim for the cases they were
-    true of."""
+    flagged by the upstream's changelog or by a standing deferral, and how many
+    belong to a container this file's tests run: nobody referenced either
+    (ledger IMP-246: counting them as "referenced or cited" was false). The two
+    old literals stay verbatim for the cases they were true of."""
     hits = [label for label, hit in marked if hit]
     flagged = sum(1 for label in hits if label.endswith(_FLAGGED_MARKS))
-    refs = len(hits) - flagged
+    run = sum(1 for label in hits if label.endswith(f"[{_RUNS_MARK}]"))
+    refs = len(hits) - flagged - run
     tail = f"{refs} of them referenced or cited here" if refs else "none referenced or cited here"
     if flagged:
         tail += f"; {flagged} flagged by the upstream changelog or deferred here"
+    if run:
+        tail += f"; {run} of a container this file's tests run"
     return tail
 
 
-def _why_lines(docs_dir: Path, up_name: str, entry: dict) -> "list[str]":
-    """WHY an upstream moved, from its own changelog: the lines newer than the
-    version the stamp recorded - or, on a stamp that recorded no version, the
-    lines dated on or after its ``last_updated``. Empty when the stamp carries
-    neither, so nothing can be compared."""
-    newer = _changelog_since(docs_dir, up_name, entry)
+def _why_lines(newer: "Optional[list[str]]", entry: dict) -> "list[str]":
+    """WHY an upstream moved, from its own changelog (``newer``, from
+    ``_changelog_since``): the lines newer than the version the stamp recorded -
+    or, on a stamp that recorded no version, the lines dated on or after its
+    ``last_updated``. Empty when the stamp carries neither, so nothing can be
+    compared."""
     if newer is None:
         return []
     recorded_d = str(entry.get("last_updated") or "")[:10]
@@ -3630,10 +3673,193 @@ def _why_lines(docs_dir: Path, up_name: str, entry: dict) -> "list[str]":
     return out
 
 
+class _Reader(NamedTuple):
+    """What one artifact contributes to the comparison of each of its pairs."""
+    name: str
+    lines: "list[str]"
+    skip: "list[tuple[int, int]]"
+    refs: "set[tuple[str, str]]"
+    deferred: "set[str]"
+
+
+def _reader(index: DocIndex, name: str, lines: "list[str]") -> _Reader:
+    is_json = name.endswith(".json")
+    return _Reader(name, lines, _artifact_scan_ranges(lines, is_json),
+                   index.refs_by_file.get(name, set()), _parse_deferrals(lines, is_json))
+
+
+def _entry_delta(index: DocIndex, docs_dir: Path, entry: dict,
+                 reader: _Reader) -> "tuple[str, list[str], bool]":
+    """One ``upstream_provenance`` entry against its upstream now - the single
+    comparison ``--drift`` and ``--stale`` both read, so they give one verdict
+    per pair whichever way its stamp recorded it.
+
+    Returns ``(state, details, relevant)``:
+
+    - ``unchanged`` - nothing to say.
+    - ``no-hash`` - nothing to compare; ``details`` holds the warning.
+    - ``missing`` - the upstream is gone.
+    - ``moved`` - ``details`` are the report lines; ``relevant`` is False only
+      when the move owes a re-stamp and no review. Where the comparison cannot
+      know, it is True."""
+    up_file = entry.get("file", "")
+    up_name = Path(up_file).name if up_file else ""
+    if not up_name:
+        return "no-hash", [f"a provenance entry names no file ({entry}) - skipped"], False
+    recorded = (entry.get("sha256") or "")[:_SHA_LEN]
+    meta = index.generated_from.get(up_name)
+    if meta is not None:
+        current = str(meta["sha256"])[:_SHA_LEN]
+    else:
+        candidate = docs_dir.parent / up_file if not Path(up_file).is_absolute() else Path(up_file)
+        if not candidate.is_file():
+            candidate = docs_dir / up_name
+        try:
+            current = content_hash(candidate)
+        except (OSError, UnicodeDecodeError):
+            return "missing", [f"{up_file} is recorded as an upstream but no longer exists - every "
+                               f"reference into it is stranded"], True
+    if not recorded:
+        return "no-hash", [f"{up_file}: no sha256 recorded - cannot tell whether it changed"], False
+    held_out = entry.get("outside")
+    if current == recorded:
+        stale_out = (_outside_moved(str(held_out), _outside_sections(index, docs_dir, up_name))
+                     if held_out is not None else [])
+        if not stale_out:
+            return "unchanged", [], False
+        # The hash was refreshed (a re-slice writes it) while the recorded
+        # remainder was left as the last review saw it.
+        where = ", ".join(_outside_where(n, up_name, a, b) for n, a, b in stale_out)
+        return "moved", [
+            f"the hash is unchanged since the stamp, but text outside the indexed items "
+            f"moved since its last review: {where} - read those sections, not an item "
+            f"(a re-slice refreshed the hash and left the review owed)"], True
+
+    details = [f"recorded {recorded}, now {current}"]
+    newer = _changelog_since(docs_dir, up_name, entry)
+    details.extend(_why_lines(newer, entry))
+    # The RAW changelog-since-stamp (never the _clip'd print above) is what the
+    # [changelog names this file] mark matches.
+    changelog_raw = newer or []
+    old_items = entry.get("items")
+    recovered = not isinstance(old_items, dict)
+    owner = _STAGE_OF.get(reader.name.split("__", 1)[0].rsplit(".", 1)[0])
+    if recovered and owner is not None and owner not in _RECONCILE_SKILLS:
+        # CODE-MANIFEST.json: nobody re-stamps it, so an exact delta buys nothing
+        # and costs up to _GIT_REVISIONS parses of a large task file.
+        details.append(f"{reader.name} is written whole by /sdlc:{owner}, which reads the moved file "
+                       f"again - no item is compared here")
+        return "moved", details, True
+    capability: Optional[int] = None
+    outside = held_out
+    if not recovered:
+        # Exact: the stamp recorded every item with its body hash, so the delta
+        # is item by item for everything that map covers - git is tried only for
+        # the index-new remainder, whose old body this map never had a slot for.
+        basis = "the snapshot recorded at the last write"
+        try:
+            # A stamp with NO capability key at all predates the field itself,
+            # so it counts as 0: every capability-gated family is then
+            # index-new, never a phantom "added upstream".
+            capability = int(entry["capability"]) if entry.get("capability") is not None else 0
+        except (TypeError, ValueError):
+            capability = 0
+        found = "hit"
+    else:
+        # No item snapshot in the stamp. Every recorded sha256 is a text hash a
+        # committed revision of the upstream can match, so history is tried
+        # first: a hit gives the same exact delta.
+        found, rev, old_full, old_out = _recover_from_git(docs_dir, up_name, recorded)
+        if found == "hit":
+            old_items = {k: v[0] for k, v in old_full.items()}
+            basis = (f"revision {str(rev)[:8]} of docs/{up_name}, recovered from git (its content "
+                     f"matches the hash this stamp recorded)")
+            if outside is None:
+                outside = old_out
+    if found == "hit":
+        delta_lines, relevant = _item_delta_lines(
+            index, docs_dir, up_name, old_items, reader.refs, basis, reader.lines, reader.skip,
+            capability, reader.name, changelog_raw, reader.deferred, recovered=recovered,
+            recorded_sha="" if recovered else recorded, recorded_outside=outside)
+        details.extend(delta_lines)
+        if not relevant:
+            details.append(_RESTAMP_ONLY)
+        if recovered:
+            details.append("re-stamping this file (docs_index.py --stamp) records the items map, "
+                           "so the next reconcile needs no git")
+        return "moved", details, relevant
+
+    if found == "miss":
+        details.append(
+            f"git: no committed revision of docs/{up_name} carries the content this stamp "
+            f"recorded (an uncommitted stamp, or history that never held it) - nothing "
+            f"exact could be recovered"
+        )
+    # Fallback: no item snapshot. The artifact's own references stand in for
+    # the old upstream set, which is exact only where the artifact covers the
+    # family completely (a blocking trace-or-defer gate); elsewhere the
+    # residue mixes "new upstream" with "never covered" and says so.
+    by_family: dict[str, set[str]] = {}
+    for def_name, (def_file, _line) in index.definitions.items():
+        if def_file == up_name:
+            by_family.setdefault(_family_of_definition(def_name, index), set()).add(def_name)
+    touched = False
+    for family in sorted(by_family):
+        defs = by_family[family]
+        refs = {r for fam, r in reader.refs if fam == family}
+        if not refs:
+            continue
+        shared = refs & defs
+        # "removed" means gone from the corpus, not merely absent from THIS
+        # upstream: a TST defined in a container shard is not missing just
+        # because the system TEST-STRATEGY.yaml does not carry it.
+        removed = sorted(
+            (r for r in refs if r not in index.definitions and r not in index.retired_ids),
+            key=_id_sort_key,
+        )
+        added = sorted(defs - refs, key=_id_sort_key) if shared else []
+        deferred_here = [a for a in added if _deferred_match(a, reader.deferred)]
+        added = [a for a in added if a not in deferred_here]
+        if added or removed or deferred_here:
+            touched = touched or bool(added or removed)
+            bits = []
+            if added and len(shared) * 2 >= len(defs):
+                # This artifact covers most of the family: the rest is new or dropped.
+                # The user picks the new ones out of this residue, so it is printed
+                # whole - an operand, not a sample.
+                bits.append(
+                    f"{len(added)} defined upstream that this file neither references nor defers "
+                    f"({join_ids(added, len(added))}) - new since it was written, or never covered: "
+                    f"no item snapshot was recorded, so the two cannot be told apart"
+                )
+            elif added:
+                # A subset by design (a shard, a narrow consumer): counts only.
+                bits.append(
+                    f"references {len(shared)} of {len(defs)} defined upstream "
+                    f"(a subset by design - the {len(added)} others are not listed)"
+                )
+            if removed:
+                bits.append(f"{len(removed)} referenced here but no longer defined ({join_ids(removed, len(removed))})")
+            if deferred_here:
+                bits.append(f"{len(deferred_here)} deferred here, not counted")
+            details.append(f"{family}: " + "; ".join(bits))
+    details.append(
+        "bodies edited as well as the sets above" if touched
+        else "only bodies changed - every id/name this artifact references still exists; "
+             "its content may no longer match"
+    )
+    details.append(
+        "which items changed cannot be named: this file's stamp records no per-item "
+        "hashes - re-stamping it (docs_index.py --stamp) records them for next time"
+    )
+    return "moved", details, True
+
+
 def _stale_rows(docs_dir: Path) -> "tuple[list[dict], list[str]]":
     """(stale rows in the order to reconcile them, artifacts that record no
     provenance). Upstream first: pipeline order, a system file before its
     shards - a reconcile can move the files after it."""
+    _GIT_CACHE.clear()
     index = build_index(docs_dir)
     rows: list[dict] = []
     unstamped: list[str] = []
@@ -3654,56 +3880,21 @@ def _stale_rows(docs_dir: Path) -> "tuple[list[dict], list[str]]":
             if skill in _RECONCILE_SKILLS and ("__" not in name or skill in _CONTAINER_SKILLS):
                 unstamped.append(name)
             continue
+        reader = _reader(index, name, lines)
         moved: list[str] = []
         missing: list[str] = []
-        # An upstream that moved without touching anything this artifact
-        # references or cites owes a re-stamp, not a review (IMP-147/148) -
-        # decidable only where the stamp recorded an items map.
-        reviewable: list[bool] = []
-        art_skip: "Optional[list[tuple[int, int]]]" = None
-        # Same deferrals --drift reads for this target, so --stale agrees on
-        # the [deferred here] mark too (ledger IMP-187).
-        deferred = _parse_deferrals(lines, name.endswith(".json"))
+        # A pair whose upstream moved without touching anything this artifact
+        # references or cites owes a re-stamp, not a review.
+        restamp: list[str] = []
         for e in entries:
+            state, _details, relevant = _entry_delta(index, docs_dir, e, reader)
             up = Path(str(e.get("file") or "")).name
-            recorded = (e.get("sha256") or "")[:_SHA_LEN]
-            if not up or not recorded:
-                continue
-            meta = index.generated_from.get(up)
-            if meta is not None:
-                current = str(meta["sha256"])[:_SHA_LEN]
-            elif (docs_dir / up).is_file():
-                current = content_hash(docs_dir / up)
-            else:
+            if state == "missing":
                 missing.append(up)
-                continue
-            if current != recorded:
+            elif state == "moved":
                 moved.append(up)
-                items = e.get("items")
-                if isinstance(items, dict):
-                    if art_skip is None:
-                        art_skip = _artifact_scan_ranges(lines, name.endswith(".json"))
-                    try:
-                        recorded_capability = int(e["capability"]) if e.get("capability") is not None else 0
-                    except (TypeError, ValueError):
-                        recorded_capability = 0
-                    # Same changelog read --drift takes, so --stale agrees on
-                    # the [changelog names this file] mark too (ledger IMP-186).
-                    changelog_raw = _changelog_since(docs_dir, up, e) or []
-                    _lines, relevant = _item_delta_lines(
-                        index, docs_dir, up, items, index.refs_by_file.get(name, set()),
-                        "the stamp", lines, art_skip, recorded_capability, name, changelog_raw,
-                        deferred, recorded_sha=recorded, recorded_outside=e.get("outside"))
-                    reviewable.append(relevant)
-                else:
-                    reviewable.append(True)  # sha-only: cannot tell, so it is reviewed
-            elif e.get("outside") is not None and _outside_moved(
-                    str(e["outside"]), _outside_sections(index, docs_dir, up)):
-                # The hash was refreshed (a re-slice writes it) while the recorded
-                # remainder was left as the last review saw it: the text outside
-                # the items moved since that review (ledger IMP-316).
-                moved.append(up)
-                reviewable.append(True)
+                if not relevant:
+                    restamp.append(up)
         if moved or missing:
             order = (_PIPELINE.index(skill) if skill in _PIPELINE else len(_PIPELINE),
                      1 if "__" in name else 0, name)
@@ -3711,7 +3902,8 @@ def _stale_rows(docs_dir: Path) -> "tuple[list[dict], list[str]]":
                 "artifact": f"docs/{name}",
                 "upstreams_moved": [f"docs/{u}" for u in moved],
                 "upstreams_missing": [f"docs/{u}" for u in missing],
-                "restamp_only": bool(moved) and not missing and not any(reviewable),
+                "restamp_only": bool(moved) and not missing and len(restamp) == len(moved),
+                "restamp_only_upstreams": [f"docs/{u}" for u in restamp],
                 "command": _reconcile_command(name),
                 "_order": order,
             })
@@ -3786,12 +3978,13 @@ def stale_report(docs_dir: Path, as_json: bool = False) -> int:
     print(f"\nSTALE, IN THE ORDER TO RECONCILE THEM ({len(rows)}):")
     for r in rows:
         why = []
-        if r["upstreams_moved"]:
-            why.append(f"{', '.join(r['upstreams_moved'])} moved")
+        owed = [u for u in r["upstreams_moved"] if u not in r["restamp_only_upstreams"]]
+        if owed:
+            why.append(f"{', '.join(owed)} moved")
+        if r["restamp_only_upstreams"]:
+            why.append(f"{', '.join(r['restamp_only_upstreams'])} moved, re-stamp only")
         if r["upstreams_missing"]:
             why.append(f"{', '.join(r['upstreams_missing'])} no longer exist(s)")
-        if r.get("restamp_only"):
-            why.append("nothing this file references or cites changed - re-stamp only")
         print(f"  - {r['artifact']} ({'; '.join(why)})  ->  {r['command']}")
     print_findings([], warnings)
     print_next(
@@ -3818,6 +4011,11 @@ def _locate(given: str, docs_dir: Path) -> Path:
 _GIT_REVISIONS = 40   # how far back --drift looks for a revision matching a sha-only stamp
 
 
+# One recovery per (upstream, recorded hash): many artifacts record the same one.
+# A docs dir git cannot read at all is remembered under (docs_dir, None, None).
+_GIT_CACHE: "dict[tuple, tuple]" = {}
+
+
 def _recover_items_from_git(docs_dir: Path, up_name: str, recorded: str):
     """``_recover_from_git`` without its fourth value - the ``(status, revision,
     items)`` triple every item-level caller reads."""
@@ -3841,8 +4039,19 @@ def _recover_from_git(docs_dir: Path, up_name: str, recorded: str):
     the SAME revision walk: no caller re-checks-out history for the text a
     hash-only caller already found, because this is the only place a
     revision's checkout ever gets built."""
-    if not recorded:
-        return "unavailable", None, None, None
+    unavailable = ("unavailable", None, None, None)
+    key, no_git = (str(docs_dir), up_name, recorded), (str(docs_dir), None, None)
+    if not recorded or no_git in _GIT_CACHE:
+        return unavailable
+    if key not in _GIT_CACHE:
+        result = _search_git(docs_dir, up_name, recorded)
+        _GIT_CACHE[no_git if result[0] == "unavailable" else key] = result
+        return result
+    return _GIT_CACHE[key]
+
+
+def _search_git(docs_dir: Path, up_name: str, recorded: str):
+    """The uncached walk behind ``_recover_from_git``."""
     import subprocess
     import tempfile
     try:
@@ -3913,6 +4122,40 @@ def _artifact_scan_ranges(lines: "list[str]", is_json: bool) -> "list[tuple[int,
         if rng is not None:
             skip.append(rng)
     return skip
+
+
+def _container_of(name: str) -> Optional[str]:
+    """The container a container shard (ARCH__, TEST-STRATEGY__, TASKS__<cid>)
+    belongs to; None for every other file."""
+    if "__" in name and _STAGE_OF.get(name.split("__", 1)[0]) in _CONTAINER_SKILLS:
+        return _shard_slug(name)
+    return None
+
+
+def _owed_line(unmarked: "list[str]", up_name: str, shard_cid: Optional[str]) -> "Optional[str]":
+    """The duty a reviewed upstream leaves on its unmarked changed and removed
+    items, named with its operands. A container shard is never owed another
+    container's block, or an edge that does not touch it. DATA-MODEL entities
+    and enums are counted only: a file names the ones it is built from."""
+    ids: "list[str]" = []
+    counted = 0
+    for key in sorted(unmarked, key=_id_sort_key):
+        if shard_cid is not None:
+            if key.startswith(_CONTAINER_KEY_PREFIX) and key != _CONTAINER_KEY_PREFIX + shard_cid:
+                continue
+            if "->" in key and shard_cid not in key.split("#", 1)[0].split("->"):
+                continue
+        if up_name.startswith("DATA-MODEL") and not _ID_ONLY_RE.match(key):
+            counted += 1
+        else:
+            ids.append(key)
+    parts = []
+    if ids:
+        parts.append(f"{len(ids)} changed item(s) above carry no mark and each still owes one question "
+                     f"(cover it, defer it, or not this file's concern): {join_ids(ids, len(ids))}")
+    if counted:
+        parts.append(f"{counted} entities or enums this file does not name (not listed)")
+    return "; ".join(parts) or None
 
 
 def _item_delta_lines(index: DocIndex, docs_dir: Path, up_name: str,
@@ -4044,18 +4287,40 @@ def _item_delta_lines(index: DocIndex, docs_dir: Path, up_name: str,
                     break
         changelog_plain |= cited_here if cited_here else set(changed_nonadded)
 
+    shard_cid = _container_of(target_name)
+    # The system test strategy exercises units by running their container.
+    run_cids = (_involved_containers(art_lines, art_skip or [])
+                if target_name == "TEST-STRATEGY.yaml" and art_lines is not None else set())
+
+    def in_run_container(key: str) -> bool:
+        if "/" not in key or key.split("/", 1)[0] not in run_cids:
+            return False
+        family = _item_family(key, index)
+        # A removed failure mode is no longer defined, so its key names no family.
+        return (family in ("work_unit", "failure_mode")
+                or (family == "item" and up_name.startswith("ARCH__") and key not in current_items))
+
+    def cites(token: str) -> "tuple[int, int]":
+        return _cite_counts(art_lines, art_skip or [], token) if art_lines is not None else (0, 0)
+
     def mark(key: str, added: bool = False) -> "tuple[str, bool]":
         bare = key.rsplit("/", 1)[-1]
         tokens = [key, bare] if bare != key else [key]
-        if "->" in key and _item_family(key, index) == "edge":
-            # An edge is referenced by whoever names either endpoint
-            # container - a shard's own container_id, a system task's
-            # involves_containers (capability 10).
-            tokens = [t for t in key.split("#", 1)[0].split("->") if t]
         structured = prose = 0
-        if art_lines is not None:
+        if "->" in key and _item_family(key, index) == "edge":
+            # A container shard owns the edges that touch its container, and
+            # any edge it writes out: a neighbour's name in its prose says
+            # nothing about that neighbour's edges. Any other file refers to an
+            # edge by naming either endpoint (a system test's
+            # involves_containers). An endpoint name is never a prose count.
+            literal = key.split("#", 1)[0]
+            ends = [t for t in literal.split("->") if t]
+            structured, prose = cites(literal)
+            touches = shard_cid in ends if shard_cid is not None else any(sum(cites(e)) for e in ends)
+            structured = structured or int(touches)
+        else:
             for token in tokens:
-                s, p = _cite_counts(art_lines, art_skip or [], token)
+                s, p = cites(token)
                 structured += s
                 prose += p
         # ids: my_refs also holds resolving prose mentions, so the scan decides;
@@ -4081,9 +4346,12 @@ def _item_delta_lines(index: DocIndex, docs_dir: Path, up_name: str,
             # "unreferenced", it is a standing decision the change may have
             # outdated (ledger IMP-187).
             bits = ["deferred here"]
+        if not bits and in_run_container(key):
+            bits = [_RUNS_MARK]
         return (f"{key} [{', '.join(bits)}]" if bits else key), bool(bits)
 
     relevant = False
+    unmarked: "list[str]" = []   # changed or removed, and no mark says why to look
     by_fam: dict[str, dict[str, list[str]]] = {}
     for bucket, keys in (("added", added_keys), ("removed", removed_keys), ("modified", modified_keys)):
         for k in sorted(keys, key=_id_sort_key):
@@ -4130,11 +4398,13 @@ def _item_delta_lines(index: DocIndex, docs_dir: Path, up_name: str,
                             f"({', '.join(t for t, _h in marked)})")
         if buckets.get("removed"):
             marked = [mark(k) for k in buckets["removed"]]
+            unmarked += [k for k, (_t, hit) in zip(buckets["removed"], marked) if not hit]
             fam_marked += marked
             marked_here += sum(1 for _t, hit in marked if hit)
             bits.append(f"{len(marked)} removed upstream ({', '.join(t for t, _h in marked)})")
         if buckets.get("modified"):
             marked = [mark(k) for k in buckets["modified"]]
+            unmarked += [k for k, (_t, hit) in zip(buckets["modified"], marked) if not hit]
             fam_marked += marked
             marked_here += sum(1 for _t, hit in marked if hit)
             bits.append(f"{len(marked)} changed in body ({', '.join(t for t, _h in marked)})")
@@ -4174,6 +4444,7 @@ def _item_delta_lines(index: DocIndex, docs_dir: Path, up_name: str,
             )
         if confirmed_changed:
             marked = [mark(k) for k in confirmed_changed]
+            unmarked += [k for k, (_t, hit) in zip(confirmed_changed, marked) if not hit]
             marked_here = sum(1 for _t, hit in marked if hit)
             tail = _mark_tail(marked)
             out.append(
@@ -4193,6 +4464,9 @@ def _item_delta_lines(index: DocIndex, docs_dir: Path, up_name: str,
         index, docs_dir, up_name, recorded_outside, recorded_sha)
     out.extend(outside_lines)
     relevant = relevant or outside_relevant
+    owed = _owed_line(unmarked, up_name, shard_cid) if relevant else None
+    if owed:
+        out.append(owed)
     if not (added_keys or removed_keys or modified_keys):
         if not index_new_keys:
             if outside_lines:
@@ -4313,6 +4587,7 @@ def drift_report(docs_dir: Path, artifact: str) -> int:
         print(f"[docs-drift] cannot read {path}: {e}", file=sys.stderr)
         return 2
     entries = _parse_provenance(lines, name.endswith(".json"))
+    _GIT_CACHE.clear()
     index = build_index(docs_dir)
     label = f"docs/{name}"
     if not entries:
@@ -4330,9 +4605,7 @@ def drift_report(docs_dir: Path, artifact: str) -> int:
         print_next("nothing required.", show_glossary=False)
         return 0
 
-    my_refs = index.refs_by_file.get(name, set())
-    deferred = _parse_deferrals(lines, name.endswith(".json"))
-    art_skip = _artifact_scan_ranges(lines, name.endswith(".json"))
+    reader = _reader(index, name, lines)
     changed: list[tuple[str, list[str]]] = []
     unchanged: list[str] = []
     restamp_only: list[str] = []
@@ -4353,156 +4626,16 @@ def drift_report(docs_dir: Path, artifact: str) -> int:
                 f"lands on the wrong item. Give one of them a new id."
             )
     for entry in entries:
-        up_file = entry.get("file", "")
-        up_name = Path(up_file).name if up_file else ""
-        recorded = (entry.get("sha256") or "")[:_SHA_LEN]
-        if not up_name:
-            warnings.append(f"a provenance entry names no file ({entry}) - skipped")
-            continue
-        meta = index.generated_from.get(up_name)
-        if meta is not None:
-            current = str(meta["sha256"])[:_SHA_LEN]
-        else:
-            candidate = docs_dir.parent / up_file if not Path(up_file).is_absolute() else Path(up_file)
-            if not candidate.is_file():
-                candidate = docs_dir / up_name
-            try:
-                current = content_hash(candidate)
-            except (OSError, UnicodeDecodeError):
-                changed.append((up_name, [
-                    f"{up_file} is recorded as an upstream but no longer exists - every reference "
-                    f"into it is stranded"
-                ]))
-                continue
-        if not recorded:
-            warnings.append(f"{up_file}: no sha256 recorded - cannot tell whether it changed")
-            continue
-        if current == recorded:
-            held_out = entry.get("outside")
-            stale_out = (_outside_moved(str(held_out), _outside_sections(index, docs_dir, up_name))
-                         if held_out is not None else [])
-            if stale_out:
-                where = ", ".join(_outside_where(n, up_name, a, b) for n, a, b in stale_out)
-                changed.append((up_name, [
-                    f"the hash is unchanged since the stamp, but text outside the indexed items "
-                    f"moved since its last review: {where} - read those sections, not an item "
-                    f"(a re-slice refreshed the hash and left the review owed)"]))
-                continue
+        state, details, relevant = _entry_delta(index, docs_dir, entry, reader)
+        up_name = Path(str(entry.get("file") or "")).name
+        if state == "no-hash":
+            warnings.extend(details)
+        elif state == "unchanged":
             unchanged.append(up_name)
-            continue
-        details = [f"recorded {recorded}, now {current}"]
-        details.extend(_why_lines(docs_dir, up_name, entry))
-        # The RAW changelog-since-stamp (never the _clip'd print above) - the
-        # basis for the [changelog names this file] mark (ledger IMP-186).
-        changelog_raw = _changelog_since(docs_dir, up_name, entry) or []
-        recorded_items = entry.get("items")
-        try:
-            # A stamp with NO capability key at all predates the field itself
-            # (pre-1.20, ledger IMP-160/161) - not merely an old value, so it
-            # defaults to 0: every capability-gated family is then index-new,
-            # never a phantom "added upstream" (ledger IMP-185, LSN-097).
-            recorded_capability = int(entry["capability"]) if entry.get("capability") is not None else 0
-        except (TypeError, ValueError):
-            recorded_capability = 0
-        if isinstance(recorded_items, dict):
-            # Exact: the stamp recorded every item with its body hash, so the
-            # delta is item by item for everything that map covers - git is
-            # tried only for the index-new remainder, whose old body this
-            # map never had a slot for (ledger IMP-229).
-            delta_lines, relevant = _item_delta_lines(
-                index, docs_dir, up_name, recorded_items, my_refs,
-                "the snapshot recorded at the last write", lines, art_skip,
-                recorded_capability, name, changelog_raw, deferred, recorded_sha=recorded,
-                recorded_outside=entry.get("outside"))
-            details.extend(delta_lines)
-            if not relevant:
-                details.append(_RESTAMP_ONLY)
-                restamp_only.append(up_name)
+        else:
             changed.append((up_name, details))
-            continue
-        # No item snapshot in the stamp. Every recorded sha256 is a text hash a
-        # committed revision of the upstream can match, so history is tried
-        # first: a hit gives the same exact delta (ledger IMP-083, aicf LSN-065).
-        found, rev, old_full, old_out = _recover_from_git(docs_dir, up_name, recorded)
-        old_items = {k: v[0] for k, v in old_full.items()} if old_full is not None else None
-        if found == "hit" and old_items is not None:
-            delta_lines, relevant = _item_delta_lines(
-                index, docs_dir, up_name, old_items, my_refs,
-                f"revision {str(rev)[:8]} of docs/{up_name}, recovered from git (its content "
-                f"matches the hash this stamp recorded)", lines, art_skip,
-                deferred=deferred, recovered=True, recorded_outside=old_out)
-            details.extend(delta_lines)
-            if not relevant:
-                details.append(_RESTAMP_ONLY)
+            if state == "moved" and not relevant:
                 restamp_only.append(up_name)
-            details.append("re-stamping this file (docs_index.py --stamp) records the items map, "
-                           "so the next reconcile needs no git")
-            changed.append((up_name, details))
-            continue
-        if found == "miss":
-            details.append(
-                f"git: no committed revision of docs/{up_name} carries the content this stamp "
-                f"recorded (an uncommitted stamp, or history that never held it) - nothing "
-                f"exact could be recovered"
-            )
-        # Fallback: no item snapshot. The artifact's own references stand in for
-        # the old upstream set, which is exact only where the artifact covers the
-        # family completely (a blocking trace-or-defer gate); elsewhere the
-        # residue mixes "new upstream" with "never covered" and says so.
-        by_family: dict[str, set[str]] = {}
-        for def_name, (def_file, _line) in index.definitions.items():
-            if def_file == up_name:
-                by_family.setdefault(_family_of_definition(def_name, index), set()).add(def_name)
-        touched = False
-        for family in sorted(by_family):
-            defs = by_family[family]
-            refs = {r for fam, r in my_refs if fam == family}
-            if not refs:
-                continue
-            shared = refs & defs
-            # "removed" means gone from the corpus, not merely absent from THIS
-            # upstream: a TST defined in a container shard is not missing just
-            # because the system TEST-STRATEGY.yaml does not carry it.
-            removed = sorted(
-                (r for r in refs if r not in index.definitions and r not in index.retired_ids),
-                key=_id_sort_key,
-            )
-            added = sorted(defs - refs, key=_id_sort_key) if shared else []
-            deferred_here = [a for a in added if _deferred_match(a, deferred)]
-            added = [a for a in added if a not in deferred_here]
-            if added or removed or deferred_here:
-                touched = touched or bool(added or removed)
-                bits = []
-                if added and len(shared) * 2 >= len(defs):
-                    # This artifact covers most of the family: the rest is new or dropped.
-                    # The user picks the new ones out of this residue, so it is printed
-                    # whole - an operand, not a sample (IMP-097).
-                    bits.append(
-                        f"{len(added)} defined upstream that this file neither references nor defers "
-                        f"({join_ids(added, len(added))}) - new since it was written, or never covered: "
-                        f"no item snapshot was recorded, so the two cannot be told apart"
-                    )
-                elif added:
-                    # A subset by design (a shard, a narrow consumer): counts only.
-                    bits.append(
-                        f"references {len(shared)} of {len(defs)} defined upstream "
-                        f"(a subset by design - the {len(added)} others are not listed)"
-                    )
-                if removed:
-                    bits.append(f"{len(removed)} referenced here but no longer defined ({join_ids(removed, len(removed))})")
-                if deferred_here:
-                    bits.append(f"{len(deferred_here)} deferred here, not counted")
-                details.append(f"{family}: " + "; ".join(bits))
-        details.append(
-            "bodies edited as well as the sets above" if touched
-            else "only bodies changed - every id/name this artifact references still exists; "
-                 "its content may no longer match"
-        )
-        details.append(
-            "which items changed cannot be named: this file's stamp records no per-item "
-            "hashes - re-stamping it (docs_index.py --stamp) records them for next time"
-        )
-        changed.append((up_name, details))
 
     if not changed:
         print(f"[OK] {label} is built against the current upstreams ({len(unchanged)} unchanged).")

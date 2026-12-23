@@ -76,7 +76,7 @@ defect is an `LSN-NNN`, and all of them surface, generated, in
 | `SKILL.md` | This file — dispatch, the six phases, the gates. |
 | `FINDINGS.schema.yaml` | Canonical schema for `.claude/skills-state/sdlc-findings.yaml` (version 2). |
 | `validate_findings.py` | Pydantic v2 validator for the queue (+ id/resolution/propagation integrity, version-gated). `--stats` prints the suspected-vs-located matrix. |
-| `findings.py` | The queue's ONLY writer: `add \| cluster \| list \| plan \| reopen \| validate \| stats`. Every stage calls it as `python "${CLAUDE_SKILL_DIR}/../repair/findings.py"`; `setup` installs a copy at `.claude/sdlc/findings.py` for ambient sessions. Validates before it appends, dedupes, stamps recurrence; `plan` orders the open set into aggregates and stage-waves. |
+| `findings.py` | The queue's ONLY writer: `add \| cluster \| list \| plan \| reopen \| validate \| stats \| archive \| prune-run`. Every stage calls it as `python "${CLAUDE_SKILL_DIR}/../repair/findings.py"`; `setup` installs a copy at `.claude/sdlc/findings.py` for ambient sessions. Validates before it appends, dedupes, stamps recurrence; `plan` orders the open set into aggregates and stage-waves. |
 | `doctor.py` | The sweep runner. `--quick` = cross-artifact linter only (what `/sdlc:code` runs at component boundaries); default = the full sweep; `--provenance` = upstream-hash drift; `--emit-findings [--warnings-as-findings]` records failures through `findings.py`. |
 | `history_scan.py` | Names change history left in contract fields (FND ids, version tags, "Through vN" lead-ins) across every artifact family, by owner and token, never the text. `--census` counts; `--check` exits 1 while any remains; `doctor.py --provenance` prints the same count as a warn-only row. Read by the "History sweep" in `references/forward-propagation.md`. |
 | `bump_artifact.py` | Bumps `metadata.<name>_version` and prepends the changelog line as one text-level edit (comments preserved); refuses an out-of-order changelog unless `--force`. Installed by `setup` at `.claude/sdlc/bump_artifact.py`. |
@@ -153,10 +153,11 @@ neither is ever asked. Order: **flag > remembered value > opus**.
 ### Phase 1 — Session & queue
 
 First run `python .claude/sdlc/autocommit.py begin --skill repair` (absent or older → skip).
+Then, except under `--check`, run `python "${CLAUDE_SKILL_DIR}/findings.py" archive` and directly after it
+`python "${CLAUDE_SKILL_DIR}/findings.py" prune-run` - closed findings leave the live queue, an ended run's reports go (git keeps
+the committed ones), and a moved count above 0 is the card's `Archived:` row.
 Then read `.claude/skills-state/sdlc-repair.state.yaml` if present; `in_progress`
-→ offer resume / restart / discard. Load and validate the findings queue. Prune
-`sdlc-repair/localize/` and `reports/` left by a `complete` or `aborted` run (its
-committed audit trail, not this run's input); restart, discard and a new run keep `run_defaults`.
+→ offer resume / restart / discard. Load and validate the findings queue; restart, discard and a new run keep `run_defaults`.
 
 The state file's schema (written at the plan gate, updated after every
 finding worked and every drain, kept as audit trail):
@@ -216,21 +217,21 @@ calls, and stop.
 
 ### Phase 2 — Sweep & localize (wave 1)
 
-Run the doctor (bare; capture the numeric exit code — never read an exit status
-after a pipe, CLAUDE.md §11). Two invocations, both cheap:
+Run the doctor once (bare; capture the exit code — never after a pipe, CLAUDE.md
+§11). One sweep records the failures and takes the snapshot, the file you read; for
+named findings or `--flag`, run it without `--emit-findings` (snapshot only):
 
 ```bash
-python "${CLAUDE_SKILL_DIR}/doctor.py" --docs-dir docs --emit-findings
-python "${CLAUDE_SKILL_DIR}/doctor.py" --docs-dir docs --provenance --json > .claude/skills-state/sdlc-repair.doctor.json
+python "${CLAUDE_SKILL_DIR}/doctor.py" --docs-dir docs --emit-findings --provenance --json > .claude/skills-state/sdlc-repair.doctor.json
 ```
 
-The second is the **pre-run stale snapshot**: its `provenance.stale` lists
+The file is the **pre-run stale snapshot**: its `provenance.stale` lists
 every artifact/upstream pair that already owed a reconcile before this run
 wrote anything. Surgical step 5 stamps only pairs absent from it, and Phase 5
 reads a leftover `--stale` row that is in it as that owed reconcile, not as a
 missed stamp.
 
-The first runs every skill validator against its canonical artifact, every
+The sweep runs every skill validator against its canonical artifact, every
 `TASKS__*.json` shard, `crosscheck_artifacts.py`, and the docs-index dangling
 gate (the project's `.claude/sdlc/docs_index.py`, or the plugin's own copy —
 read-only `--check`, never a regenerate — when none is installed, with a label
@@ -240,8 +241,8 @@ means — accepted deviance, `awaiting re-invocation per FND-NNN`, skipped —
 is in `references/edge-cases.md`, "The sweep's labels"; a row labelled
 awaiting is work a finding still owes and is never localized again.
 
-Copy the second run's per-check exits into the state file's `baseline_checks`
-and its `[stale]` lines into `provenance_drift`. A `[stale]` line is *not* a
+Copy each check's exit into the state file's `baseline_checks` and the
+`provenance.stale` lines into `provenance_drift`. A stale line is *not* a
 finding — an artifact built against an older upstream is a known state whose
 channel is the owning skill's §7 delta-review — but it is a fact Phase 4 needs
 (see "hand-edits" in `references/edge-cases.md`). Once, copy the (artifact,
@@ -453,7 +454,7 @@ close. Without the Agent tool, run the sequences yourself in plan order.
      (`sdlc-repair.doctor.json`, `provenance.stale`) already listed — such a
      pair owes an older, unreviewed delta to `/sdlc:<skill> … --reconcile`,
      and stamping it now would forge that review (the session's stamps - a
-     `re-stamp only` row between waves, a RESTAMP pair at the last drain - are
+     `re-stamp only` pair between waves, a RESTAMP pair at the last drain - are
      the exceptions, each holding every other upstream the same way). An artifact with no fresh reviewed
      pair is not stamped at all; a held pair goes in the report's
      `held_pairs`. **Then read what the stamp printed:** a `re-stamped
@@ -588,7 +589,7 @@ python "${CLAUDE_SKILL_DIR}/../task/crosscheck_artifacts.py" --docs-dir docs    
 python .claude/sdlc/docs_index.py                 # regenerate the index - the PROJECT's copy only; the SESSION's line (a fixer never writes docs/INDEX.yaml)
 python .claude/sdlc/docs_index.py --check         # dangling-reference gate
 python "${CLAUDE_SKILL_DIR}/doctor.py" --docs-dir docs --artifact <touched file> [--artifact <touched file> ...] --provenance --json   # validator exits for exactly the touched files (keys as in baseline_checks), never the full sweep; diff its stale PAIRS against `provenance_drift`, pair by pair - never the row count below
-python .claude/sdlc/docs_index.py --stale         # human read-out + the drain's `re-stamp only` labels (and the last drain's pair list, `--json`); a pair the snapshot already held (checked above) is pre-existing, owed to its own --reconcile - never counted against the snapshot itself
+python .claude/sdlc/docs_index.py --stale         # human read-out + the drain's `re-stamp only` pairs, per row (and the last drain's pair list, `--json`); a pair the snapshot already held (checked above) is pre-existing, owed to its own --reconcile - never counted against the snapshot itself
 ```
 
 The `test` and `task` lines run only where those skills ship; in the demo
@@ -601,8 +602,8 @@ before dispatching the next wave (`references/orchestration.md`, "Between
 waves"): reads each report's exit codes against `baseline_checks`; runs
 `python "${CLAUDE_SKILL_DIR}/doctor.py" --docs-dir docs --quick --provenance --json` (the pair facts below)
 and `python "${CLAUDE_SKILL_DIR}/validate_findings.py"` bare; re-stamps every
-row `docs_index.py --stale` marks `re-stamp only` that no pending aggregate
-holds, with `--hold-upstream` for every other recorded upstream (such a row's
+`re-stamp only` pair of `docs_index.py --stale`, a mixed row's included, that no pending aggregate
+holds, `--upstream` that pair, `--hold-upstream` for every other recorded upstream (such a pair's
 review is empty, the claim true) — a row is pre-existing only when EVERY
 (artifact, upstream) pair it names is already in `provenance_drift`, the
 Phase 2 pair snapshot, never the `--stale` row count, and is stamped right
@@ -705,6 +706,7 @@ Verified:  arch exit 0 · test exit 0 · task exit 0 · reslice --check exit 0 �
 Stale:     demo-api/TSK-003, demo-api/TSK-004 will be offered for regeneration
 Remaining: 1 open, not worked this run — FND-005 (outside the chosen extent: first wave)
 Parked:    2 latent findings parked (FND-008, FND-009) - the next /sdlc:repair run offers to work them
+Archived:  12 closed findings moved out of the live queue
 Handoffs:  2 re-runs owed for FND-004 — first: /sdlc:test demo-api --reconcile (each prints the next; the last routes back here)
 Workers:   6 localize workers over 14 findings (N 6 remembered, effective 6, model sonnet remembered), 3 fixers one at a time (model opus default) - 1 relocated, 0 blocked
 Commit:    {a1b2c3d  /sdlc:repair → <summary> | nothing to commit — only when auto-commit is on}
@@ -818,4 +820,4 @@ which is why the two are separate skills. The workers are opus by default for th
 Version history: [`CHANGELOG.md`](CHANGELOG.md) - maintainer-facing,
 not loaded into a run's context.
 
-skill_version: "1.35"
+skill_version: "1.36"

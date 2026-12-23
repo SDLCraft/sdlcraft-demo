@@ -263,6 +263,10 @@ matter to you as the agent recording a lesson:
   A lesson you record again after its fix is reopened, not duplicated — the
   helper keeps the old verdict beside the new sighting so the maintainer
   sees the fix regressed. Never set a verdict by hand.
+- **A finished lesson leaves the queue.** Once its fix is installed here (or the
+  verdict was `wontfix` or `dismissed`), `record-run` moves it to
+  `sdlc-archive/` beside the queue, with every run record but the newest 50.
+  `list` still shows it, and a repeat brings it back.
 
 If the user asks where their lessons go, or asks to stop sending: `python
 .claude/sdlc/lessons.py consent` prints the current setting, and

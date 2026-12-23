@@ -7,6 +7,24 @@ fix, so each entry's one-line summary is the answer to "did a later
 version address this?". Newest first; the top version must equal the
 `skill_version` at the end of `SKILL.md` (`lint_skill_versions.py`).
 
+## 1.36 (2026-12-23) — auto-commit stages the archive; the status board keeps every section, says what it cut and shows why a unit failed; closed lessons move to an archive the board counts; drift and stale give one verdict per upstream pair; a changed edge is marked only where it matters; the system test strategy is never re-stamped over a changed unit it runs; the drift report names what changed but is not referenced
+
+`autocommit.py` (helper 8) stages `.claude/skills-state/sdlc-archive/` with the queues it was moved out of, so a shrunken queue is never committed without its archive; the findings rule file and `auto-commit.md` name the folder (ledger IMP-339). It parses code's ledger once per commit, with libyaml where installed (ledger IMP-342). Pin: `_smoke/autocommit_selftest.py`.
+
+Status board (ledger IMP-344): over budget the board drops whole rows, never lines from the end; every section keeps its first rows and every cut says `+N more in STATUS.md`. Order: other caveats, downstream, integrity, then shorter summaries, then rows of the largest section; room left at the end takes rows back. Failed units show the ledger's `failure` text, grouped by cause, and a stuck report whose finding is closed (in the queue or the archive) is counted, not listed. On aicf the board now shows 12 of 12 findings and 3 of 3 risks (2 and 0 before). Pin: `_smoke/statusboard_selftest.py`.
+
+The lessons archive (ledger IMP-343) is staged with the queue by the two skills whose commit set is exact, `lesson` and `setup`; the board's lessons line ends in `N archived` and disappears when nothing is live, while STATUS.md keeps the count. The lessons rule file names the folder. Pins: `_smoke/autocommit_selftest.py`, `_smoke/statusboard_selftest.py`.
+
+`autocommit.py`, `statusboard.py` and `repo_scan.py` write UTF-8 on stdout and stderr whatever the console's code page (ledger IMP-336). Pin: `lint_output_style.py`.
+
+Drift verdicts (ledger IMP-337): `docs_index.py --drift` and `--stale` read one comparison per provenance pair. A mixed `--stale` row names the pairs that only need a re-stamp (`restamp_only_upstreams`), a stamp that recorded a hash only is recovered from git under `--stale` too, and a changelog line that names the reading file always means a review. `CODE-MANIFEST.json` is left out of the history search: `/sdlc:code` writes it whole and nobody re-stamps it. Capability 16. Pin: `_smoke/index_selftest.py`.
+
+Edges (ledger IMP-338): on a container shard a changed edge is marked only when it touches that container or the file writes the edge out. An endpoint's name in prose no longer counts. Pin: `_smoke/index_selftest.py`.
+
+System tests (ledger IMP-333): on `TEST-STRATEGY.yaml` a changed or removed unit or failure mode of a container the system tests run is marked `[runs here, not named]`. Pin: `_smoke/index_selftest.py`.
+
+Unreferenced changes (ledger IMP-332): the drift report lists the changed PRD, UX, API and ARCH items a file does not reference, and counts entities and enums. Pin: `_smoke/index_selftest.py`.
+
 ## 1.35 (2026-11-10) — docs_index capability 15: --stamp --upstream refuses a same-family or later-stage upstream and names new pairs; an upstream move outside every indexed item is a delta, never "re-stamp only"; the statusboard reads each file once with libyaml
 
 `--stamp --upstream` (ledger IMP-311): one shared predicate, `_peer_or_later` (same family, or both stage ranks known and the upstream's rank >= the artifact's; an unranked upstream such as a hand-written `docs/architecture.md` passes), now drives both the refusal (exit 1, nothing written, under the existing --stamp exit-1 clause) and the provenance-gap check. An upstream added to an existing record prints `newly recorded: <file>`, and `--json` gains `added`. The add stays legal, because it is the documented gap fix. The SKILL.md target table no longer restates the capability number. Pin: `_smoke/index_selftest.py` section 15b; `wire_selftest.py` pins capability 15.

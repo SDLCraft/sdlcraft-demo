@@ -7,6 +7,22 @@ fix, so each entry's one-line summary is the answer to "did a later
 version address this?". Newest first; the top version must equal the
 `skill_version` at the end of `SKILL.md` (`lint_skill_versions.py`).
 
+## 1.36 (2026-12-23) — resolved findings move to an archive; an ended run's reports are pruned; Phase 2 runs one doctor sweep instead of two; the drain stamps by pair, also inside a mixed row
+
+Findings archive (ledger IMP-339): `findings.py archive`, called at the start of a run, moves every `resolved` finding that no live entry names to `.claude/skills-state/sdlc-archive/findings-NNN.yaml` (200 ids per file). Every reader of history reads queue and archive together: next id, recurrence, `plan`, `list --id`, `list --status resolved`, `stats`, `reopen`, `validate_findings.py`, and doctor's watch on resolved findings. The queue is now written atomically. wontfix, duplicate and deferred entries stay live, because new reports are matched against them. On a copy of aicf's queue 758 of 854 findings moved, 5.3 MB to 184 KB. Pins: `_smoke/findings_selftest.py`, `_smoke/doctor_selftest.py`.
+
+Run files (ledger IMP-340): `findings.py prune-run` removes the ended run's localize and fix reports from a closed list of names, keeps those a live finding cites, and names every folder it does not know without touching it. It replaces a sentence that asked the session to do it by hand. Neither verb runs under `--check` or while a repair run is in progress. Pin: `_smoke/prune_selftest.py`.
+
+Both worker briefs say to read the rules file with the Read tool, never through the shell, whose output is cut (ledger IMP-341).
+
+The localize brief names a scratch folder per cluster, since up to six localizers run at once (ledger IMP-331). Pin: `_smoke/orchestration_selftest.py`.
+
+One sweep (ledger IMP-325): Phase 2 runs `doctor.py --docs-dir docs --emit-findings --provenance --json` once and reads the result from the snapshot file. It ran every validator twice before, about 15 minutes on aicf. Same queue, same report, same exit code. Pins: `_smoke/orchestration_selftest.py`, `_smoke/doctor_selftest.py`.
+
+`bump_artifact.py`, `migrate_warnings.py` and every read in `findings.py` parse with libyaml where installed (ledger IMP-324); a broken file still quotes its line. `migrate_warnings.py` writes UTF-8 whatever the console's code page (ledger IMP-336). Pin: `lint_output_style.py`.
+
+Drain by pair (ledger IMP-337): between waves every re-stamp-only pair is stamped, also one inside a mixed row, and the last drain leaves out those pairs instead of whole rows. An older installed `docs_index.py` writes no pair list; the row flag is used then. Pin: `_smoke/orchestration_selftest.py`.
+
 ## 1.35 (2026-11-15) — doctor parses each artifact once and Phase 5 re-runs it on the touched files only; history_scan.py finds change history in every artifact family and a stock is cleared by a reviewed sweep; a last-drain review owns the run's own stale pairs; a same-decision clause goes in located
 
 doctor run time (ledger IMP-317): `doctor.py` parses each artifact once per run through libyaml's C loader (pure-Python fallback), with a whole-document cache keyed on path, mtime and size and cleared at the start of the provenance report. On a 15 MB corpus the provenance report went from 220 s to 4.2 s with identical stale, hint and reopen counts. Phase 5's per-finding re-run is `doctor.py --docs-dir docs --artifact <touched file> [--artifact ...] --provenance --json` - validators for the touched files, keys identical to `baseline_checks`, plus the pair diff - and the drain's is `--quick --provenance --json`, because the drain reads pair facts only and takes validator exits from the worker reports. Phase 2 keeps the full depth. Not changed here: Phase 2 still runs the full sweep twice (ledger IMP-325) and the artifact validators still load with pure-Python YAML (ledger IMP-324). Pins: `_smoke/doctor_selftest.py` (parse-count arms), `_smoke/orchestration_selftest.py` (both call forms on both sites).

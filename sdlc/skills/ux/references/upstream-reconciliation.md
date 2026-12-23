@@ -498,7 +498,8 @@ The steps, in order:
      says about it, and one with the second label against that entry only),
      or `[deferred here]` (this file defers the
      item — does the deferral's reason still hold now that the contract
-     changed? keep it, or author the test/task). The report computes
+     changed? keep it, or author the test/task),
+     or `[runs here, not named]` (below). The report computes
      this filter; never re-derive it by hand, and an unmarked list means an
      older installed helper (re-run `/sdlc:setup`; a prose cite at four
      sites was once invisible to a hand filter over structured traces).
@@ -513,11 +514,31 @@ The steps, in order:
      that quotes the upstream in place, with no question. `--drift` already
      leaves declaration-only edits (`touches_entities`, `status`) off the list.
 
+     **`[runs here, not named]`** (the system `TEST-STRATEGY.yaml` only) marks a
+     unit or failure mode of a container this file's tests run, which no test
+     names. It is a reading duty, not a card. Compare the old body with the new
+     one: `docs_index.py --items docs/<upstream> --items-at <recorded sha256>`
+     (the report prints the recorded hash) against `docs_index.py --show <unit>`.
+     A unit whose inputs, output, raises and failure text are the same needs no
+     card. Card only a unit whose inputs, output, raises or summary now
+     contradict what a test of that container asserts. When the old body cannot
+     be recovered, read the new one. The close card says how many bodies were
+     read.
+
      **An item on the changed-in-body list carrying none of these marks is
      its own class, never the backlog's.** "Not this run's business" applies
      only at the WHOLE-UPSTREAM level — an upstream the report calls
      `re-stamp only` (every changed item in that family unmarked) is step
-     6's case, no question at all. Inside a family the report DOES cover, a
+     6's case, no question at all — and to what the report itself leaves out
+     below. In an upstream the report does cover, it names this class on one
+     line, removed items included: `N changed item(s) above carry no mark and
+     each still owes one question (cover it, defer it, or not this file's
+     concern)`. Ask about every id it lists. Added items are never on it (the
+     discovery step owns them). On a container shard it leaves out an edge that
+     does not touch this container and another container's `container/` block,
+     which are never this shard's business. DATA-MODEL entities and enums this
+     file does not name are only counted there: a subset by design, with no
+     question of their own. Inside a family the report DOES cover, a
      changed-in-body item carrying no mark is *changed and uncovered*: one
      lighter question, batched across items — author a test (or, in `task`,
      a task), record a typed `deferrals` entry, or say it is not this file's

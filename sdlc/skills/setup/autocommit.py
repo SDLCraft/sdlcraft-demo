@@ -16,7 +16,8 @@ last action before the close card:
 `begin` snapshots `git status` under the project root (the run baseline,
 stored in the git dir, never in the tree). `commit`, when the mode is `on`,
 stages the files that skill owns (its artifact and shards, docs/INDEX.yaml, its
-state file, the findings/lessons queues, the statusboard files, the marker;
+state file, the findings/lessons queues, the findings archive, the statusboard
+files, the marker;
 `code` adds the source files its ledger and manifest say it wrote, plus the
 file pins of the units it recorded failed and the files an interrupted unit's
 breadcrumb recorded) PLUS the run delta - every file under the project root
@@ -79,12 +80,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-try:
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
-except Exception:
-    pass
-
-HELPER_VERSION = "7"
+HELPER_VERSION = "8"
 MARKER_REL = Path(".claude/sdlc/sdlc-plugin.json")
 ENV_OVERRIDE = "SDLC_AUTO_COMMIT"
 MODES = ("off", "on")
@@ -104,6 +100,8 @@ BOARD = (".claude/rules/sdlc-statusboard.md", ".claude/sdlc/STATUS.md")
 COMMON = (
     "docs/INDEX.yaml",
     STATE + "/sdlc-findings.yaml",
+    # closed findings moved out of the queue: never commit one without the other
+    STATE + "/sdlc-archive",
     STATE + "/sdlc-lessons.yaml",
     *BOARD,
     ".claude/sdlc/sdlc-plugin.json",
@@ -142,11 +140,14 @@ CODE_DIR = STATE + "/sdlc-code"
 # Skills whose set is EXACTLY this - no COMMON, no `sdlc-<skill>.state.yaml`.
 # `lesson` is model-invocable in an ambient session, so it must never sweep a
 # hand edit to docs/; it owns the board files because its own helper writes
-# them. `setup` installs, it does not write an artifact.
+# them. Both own the archive: `lessons.py record-run` moves closed lessons there,
+# and a shrunken queue is never committed without it. `setup` installs, it does not write an artifact.
 EXACT = {
-    "lesson": (STATE + "/sdlc-lessons.yaml", ".claude/sdlc/sdlc-plugin.json", *BOARD),
+    "lesson": (STATE + "/sdlc-lessons.yaml", STATE + "/sdlc-archive",
+               ".claude/sdlc/sdlc-plugin.json", *BOARD),
     "setup": (".claude/sdlc", ".claude/rules/sdlc-*.md", "docs/INDEX.yaml",
-              STATE + "/sdlc-lessons.yaml", "CLAUDE.md", ".claude/settings.json"),
+              STATE + "/sdlc-lessons.yaml", STATE + "/sdlc-archive",
+              "CLAUDE.md", ".claude/settings.json"),
 }
 
 
@@ -296,14 +297,27 @@ def _read(path: Path) -> str:
         return ""
 
 
-def _paths_from_ledger(text: str) -> "list[str]":
-    """Every `files_written[].path` and `derived_files[].path` (a scaffold's
-    package-manager lockfile) in code's ledger: the parsed shape when
-    PyYAML is importable, else the `path:` keys by regex (over-inclusion is
-    harmless - git status keeps only what changed)."""
+def _load_ledger(text: str) -> "object | None":
+    """code's ledger parsed once for both readers below, through libyaml when
+    this PyYAML has it (a 1.3 MB ledger: 7 s pure-Python, under 1 s here).
+    None when PyYAML is missing or the text does not parse: the readers then
+    fall back to reading the text by regex."""
     try:
         import yaml  # type: ignore
-        doc = yaml.safe_load(text)
+        doc = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    except Exception:
+        return None
+    return {} if doc is None else doc
+
+
+def _paths_from_ledger(text: str, doc: "object | None") -> "list[str]":
+    """Every `files_written[].path` and `derived_files[].path` (a scaffold's
+    package-manager lockfile) in code's ledger: the parsed shape, else the
+    `path:` keys by regex (over-inclusion is harmless - git status keeps only
+    what changed)."""
+    try:
+        if doc is None:
+            raise ValueError("unparsed")
         found: "list[str]" = []
         for task in (doc.get("tasks") or {}).values() if isinstance(doc, dict) else []:
             for key in ("files_written", "derived_files"):
@@ -324,14 +338,14 @@ def _strip_dot_slash(p: str) -> str:
     return p
 
 
-def _failed_task_ids(text: str) -> "list[str]":
+def _failed_task_ids(text: str, doc: "object | None") -> "list[str]":
     """Qualified ids (`<cid>/TSK-NNN`) of every ledger entry whose status is
     `failed`: a failed row's files_written, when it has any, names an earlier
     build and not this attempt, so its pins come from the TASKS shard instead. `skipped` and `blocked` units never ran and wrote
     nothing, so they stay out."""
     try:
-        import yaml  # type: ignore
-        doc = yaml.safe_load(text)
+        if doc is None:
+            raise ValueError("unparsed")
         tasks = (doc.get("tasks") or {}) if isinstance(doc, dict) else {}
         return [str(q) for q, e in tasks.items()
                 if isinstance(e, dict) and e.get("status") == "failed"]
@@ -347,14 +361,14 @@ def _failed_task_ids(text: str) -> "list[str]":
         return out
 
 
-def _failed_unit_files(root: Path, ledger_text: str) -> "list[str]":
+def _failed_unit_files(root: Path, failed: "list[str]") -> "list[str]":
     """File-valued `target_files` of the units the ledger records `failed`,
     joined from docs/TASKS__<cid>.json (docs/TASKS.json for `TASKS/...`). A
     directory pin or a glob is skipped: staging a tree is the sweep this helper
     never makes. A missing or unreadable shard contributes nothing."""
     out: "list[str]" = []
     shards: "dict[str, object]" = {}
-    for q in _failed_task_ids(ledger_text):
+    for q in failed:
         cid, _, tid = q.partition("/")
         if cid not in shards:
             shard = root / "docs" / ("TASKS.json" if cid == "TASKS" else f"TASKS__{cid}.json")
@@ -395,7 +409,8 @@ def _breadcrumb_files(root: Path) -> "list[str]":
 
 def code_generated_files(root: Path) -> "list[str]":
     ledger_text = _read(root / STATE / "sdlc-code.state.yaml")
-    found = _paths_from_ledger(ledger_text)
+    ledger = _load_ledger(ledger_text)
+    found = _paths_from_ledger(ledger_text, ledger)
     try:
         manifest = json.loads(_read(root / "docs" / "CODE-MANIFEST.json") or "null")
     except ValueError:
@@ -405,7 +420,7 @@ def code_generated_files(root: Path) -> "list[str]":
             p = entry.get("path") if isinstance(entry, dict) else entry
             if isinstance(p, str) and p.strip():
                 found.append(p.strip())
-    found += _failed_unit_files(root, ledger_text)
+    found += _failed_unit_files(root, _failed_task_ids(ledger_text, ledger))
     found += _breadcrumb_files(root)
     clean: "list[str]" = []
     for p in found:
@@ -1057,6 +1072,11 @@ def _merge_flag_values(argv: "list[str]") -> "list[str]":
 
 
 def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except Exception:
+            pass
     argv = _merge_flag_values(list(argv if argv is not None else sys.argv[1:]))
     args = build_parser().parse_args(argv)
     return args.func(args)

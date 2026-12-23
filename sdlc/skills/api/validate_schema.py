@@ -150,6 +150,15 @@ except ImportError:
     sys.exit(3)
 
 
+def load_yaml(text):
+    """libyaml when installed. A broken file is parsed again in pure Python,
+    whose error quotes the line."""
+    try:
+        return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    except yaml.YAMLError:
+        return yaml.load(text, Loader=yaml.SafeLoader)
+
+
 # =============================================================================
 # Enums — kept in lockstep with API.schema.yaml and API__RESOURCE.schema.yaml
 # =============================================================================
@@ -931,7 +940,7 @@ def load_prd_features(prd_path: Path) -> List[str]:
     if not prd_path.exists():
         return []
     try:
-        raw = yaml.safe_load(prd_path.read_text(encoding="utf-8"))
+        raw = load_yaml(prd_path.read_text(encoding="utf-8"))
     except yaml.YAMLError:
         return []
     if not isinstance(raw, dict):
@@ -975,7 +984,7 @@ def load_prd_int_ids(prd_path: Path) -> Set[str]:
     if not prd_path.exists():
         return ids
     try:
-        raw = yaml.safe_load(prd_path.read_text(encoding="utf-8"))
+        raw = load_yaml(prd_path.read_text(encoding="utf-8"))
     except yaml.YAMLError:
         return ids
     if not isinstance(raw, dict):
@@ -1017,7 +1026,7 @@ def load_ux_data_bearing_surfaces(docs_dir: Path) -> List[str]:
     surfaces: List[str] = []
     for path in sorted(docs_dir.glob("UX__*.yaml")):
         try:
-            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+            raw = load_yaml(path.read_text(encoding="utf-8"))
         except yaml.YAMLError:
             continue
         if not isinstance(raw, dict):
@@ -1051,7 +1060,7 @@ def load_data_model_entities(data_path: Path) -> Optional[List[str]]:
     if not data_path.exists():
         return None
     try:
-        raw = yaml.safe_load(data_path.read_text(encoding="utf-8"))
+        raw = load_yaml(data_path.read_text(encoding="utf-8"))
     except yaml.YAMLError:
         return None
     if not isinstance(raw, dict):
@@ -1361,7 +1370,7 @@ def _load_index_hashes(docs_dir: Path) -> Dict[str, str]:
     if not index_path.exists():
         return {}
     try:
-        raw = yaml.safe_load(index_path.read_text(encoding="utf-8"))
+        raw = load_yaml(index_path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError):
         return {}
     out: Dict[str, str] = {}
@@ -1425,7 +1434,7 @@ def _load_yaml(path: Path) -> tuple[Any, Optional[str]]:
     if not path.exists():
         return None, f"file not found: {path}"
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = load_yaml(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as e:
         return None, f"YAML parse error in {path}: {e}"
     if raw is None:
@@ -1770,6 +1779,11 @@ def validate_all(api_path: Path) -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except Exception:
+            pass
     parser = argparse.ArgumentParser(
         description="Validate API.yaml + every API__*.yaml against the sdlc-api schema."
     )

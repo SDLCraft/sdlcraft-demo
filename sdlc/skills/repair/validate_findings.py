@@ -16,7 +16,9 @@ Beyond field types it checks the invariants that keep the queue trustworthy:
     open one does not; a triaged one may carry one ONLY while a re-invoke is
     in progress (mode re-invoke) — partial progress is recorded, nothing else.
   * duplicate_of is present exactly when status == duplicate, and points at a
-    different finding that exists in this file.
+    different finding that exists in this file or in its archive
+    (sdlc-archive/findings-*.yaml beside it - read only when an id named here
+    is not in the file; so are recurrence_of, resembles and related).
   * evidence is a non-empty, bounded LIST — a finding nobody can judge without
     re-running the failing command is not evidence, it is a rumour.
   * Version-gated (CLAUDE.md section 10) — files stamped
@@ -153,6 +155,7 @@ except ImportError:  # pragma: no cover
     sys.exit(3)
 
 DEFAULT_PATH = Path(".claude/skills-state/sdlc-findings.yaml")
+ARCHIVE_DIRNAME = "sdlc-archive"   # closed findings, beside the queue (findings.py archive)
 FND_RE = re.compile(r"^FND-\d{3,}$")
 RAISED_BY_RE = re.compile(r"^(sdlc-[a-z0-9-]+|user)$")
 MAX_EVIDENCE = 5
@@ -493,7 +496,24 @@ def normalize_legacy(raw: Any) -> List[str]:
 # Cross-checks
 # --------------------------------------------------------------------------
 
-def cross_checks(doc: FindingsFile, version: int) -> Tuple[List[str], List[str]]:
+def archived_ids(queue_path: Any) -> Tuple[set, List[str]]:
+    """(the ids the archive beside this queue holds, one warning per bucket that
+    cannot be read)."""
+    ids: set = set()
+    problems: List[str] = []
+    for bucket in sorted((Path(queue_path).parent / ARCHIVE_DIRNAME).glob("findings-*.yaml")):
+        try:
+            raw = yaml.load(bucket.read_text(encoding="utf-8"),
+                            Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+            ids.update(str(f["fnd_id"]) for f in raw["findings"])
+        except (OSError, yaml.YAMLError, ValueError, KeyError, TypeError) as e:
+            problems.append(f"{bucket.name} in the findings archive cannot be read "
+                            f"({type(e).__name__}) - the ids in it read as unknown")
+    return ids, problems
+
+
+def cross_checks(doc: FindingsFile, version: int,
+                 queue_path: Any = None) -> Tuple[List[str], List[str]]:
     """Invariants pydantic cannot express field-by-field.
 
     Returns (errors, warnings). A check marked gated fires as an error when
@@ -527,6 +547,13 @@ def cross_checks(doc: FindingsFile, version: int) -> Tuple[List[str], List[str]]
             )
 
     known = set(ids)
+    if queue_path is not None:
+        named = {r for f in doc.findings
+                 for r in (f.duplicate_of, f.recurrence_of, f.resembles, *(f.related or [])) if r}
+        if named - known:
+            found, problems = archived_ids(queue_path)
+            known |= found
+            warnings.extend(problems)
     for f in doc.findings:
         fid = f.fnd_id
         res = f.resolution
@@ -576,7 +603,7 @@ def cross_checks(doc: FindingsFile, version: int) -> Tuple[List[str], List[str]]
             if f.duplicate_of == fid:
                 errors.append(f"{fid}: duplicate_of points at itself")
             elif f.duplicate_of not in known:
-                errors.append(f"{fid}: duplicate_of {f.duplicate_of} is not in this file")
+                errors.append(f"{fid}: duplicate_of {f.duplicate_of} is not in this file or its archive")
 
         # ---- evidence line length (gated: legacy queues predate the cap) ----
         long_lines = [i for i, line in enumerate(f.evidence) if len(str(line)) > MAX_EVIDENCE_LEN]
@@ -592,7 +619,7 @@ def cross_checks(doc: FindingsFile, version: int) -> Tuple[List[str], List[str]]
                 errors.append(f"{fid}: recurrence_of points at itself")
             elif f.recurrence_of not in known:
                 gated.append(
-                    f"{fid}: recurrence_of {f.recurrence_of} is not in this file - "
+                    f"{fid}: recurrence_of {f.recurrence_of} is not in this file or its archive - "
                     f"name the earlier finding this one repeats, or drop the key{gate_note}"
                 )
         if f.resembles and (f.resembles == fid or f.resembles not in known):
@@ -786,12 +813,14 @@ def handoff_problems(fid: str, res: Resolution) -> List[str]:
     return out
 
 
-def validate_raw(raw: Any, label: str) -> Tuple[Optional[FindingsFile], List[str], List[str]]:
+def validate_raw(raw: Any, label: str, queue_path: Any = None
+                 ) -> Tuple[Optional[FindingsFile], List[str], List[str]]:
     """Validate an already-loaded mapping. Returns (doc | None, errors, warnings).
 
     findings.py calls this on the queue it is about to write, so an entry that
     would fail here never lands on disk. Legacy stage spellings are normalized
-    in place (a warning each).
+    in place (a warning each). `queue_path` lets the id checks accept an id only
+    the archive beside that file holds.
     """
     if not isinstance(raw, dict):
         return None, [f"{label}: top level must be a mapping"], []
@@ -804,7 +833,7 @@ def validate_raw(raw: Any, label: str) -> Tuple[Optional[FindingsFile], List[str
             loc = " -> ".join(str(x) for x in err["loc"])
             errors.append(f"{loc}: {err['msg']}")
         return None, errors, warnings
-    errs, warns = cross_checks(doc, file_version_major(raw))
+    errs, warns = cross_checks(doc, file_version_major(raw), queue_path)
     return doc, errs, warnings + warns
 
 
@@ -837,7 +866,7 @@ def main() -> int:
         print(f"[FAIL] {path}: top level must be a mapping", file=sys.stderr)
         return 2
 
-    doc, errors, warnings = validate_raw(raw, str(path))
+    doc, errors, warnings = validate_raw(raw, str(path), queue_path=path)
     if doc is None:
         print(f"[FAIL] {path} does not match the findings schema. /sdlc:repair "
               f"cannot read it until these fields are fixed:")
@@ -863,9 +892,14 @@ def main() -> int:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             import findings as _findings  # noqa: WPS433 - one implementation, lazily
             print()
-            _findings.print_stats(raw)
+            history = dict(raw, findings=_findings.merge_history(
+                raw.get("findings") or [], _findings.load_archive(path)))
+            normalize_legacy(history)
+            _findings.print_stats(history)
         except ImportError:
             print("\n(stats unavailable: findings.py is not beside this validator)")
+        except (OSError, yaml.YAMLError, ValueError) as e:
+            print(f"\n(stats unavailable: the findings archive cannot be read: {e})")
     open_now = [f.fnd_id for f in doc.findings if f.status in (Status.open, Status.triaged)]
     if open_now:
         print_next(f"/sdlc:repair  ({len(open_now)} still open: "

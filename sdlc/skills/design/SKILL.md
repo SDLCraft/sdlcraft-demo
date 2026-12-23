@@ -653,4 +653,4 @@ wasn't measured. The full stance and how it sounds: `references/designer-stance.
 Version history: [`CHANGELOG.md`](CHANGELOG.md) - maintainer-facing,
 not loaded into a run's context.
 
-skill_version: "1.19"
+skill_version: "1.20"

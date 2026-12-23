@@ -19,8 +19,9 @@ Never fix it silently or work around it unrecorded:
   it gets one line in the close card's `Attention:` block.
 - A defect in `docs/*` is a finding (`FND`, fixed by `/sdlc:repair`) or a
   `WRN` in the owning artifact — never a lesson.
-- Never hand-edit `.claude/skills-state/sdlc-lessons.yaml`; `lessons.py` is
-  its only writer. Never patch the plugin's own files from this project.
+- Never hand-edit `.claude/skills-state/sdlc-lessons.yaml` or `sdlc-archive/`;
+  `lessons.py` is their only writer. Never patch the plugin's own files from
+  this project.
 
 ## Where they go
 

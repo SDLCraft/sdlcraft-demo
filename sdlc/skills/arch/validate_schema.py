@@ -135,6 +135,15 @@ except ImportError:
     sys.exit(3)
 
 
+def load_yaml(text):
+    """libyaml when installed. A broken file is parsed again in pure Python,
+    whose error quotes the line."""
+    try:
+        return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    except yaml.YAMLError:
+        return yaml.load(text, Loader=yaml.SafeLoader)
+
+
 # =============================================================================
 # Enums — kept in lockstep with ARCH.schema.yaml and ARCH__CONTAINER.schema.yaml
 # =============================================================================
@@ -1218,7 +1227,7 @@ def load_api_resource_ids(docs_dir: Path) -> List[str]:
     ids: List[str] = []
     for path in sorted(docs_dir.glob("API__*.yaml")):
         try:
-            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+            raw = load_yaml(path.read_text(encoding="utf-8"))
         except yaml.YAMLError:
             continue
         if isinstance(raw, dict):
@@ -1238,7 +1247,7 @@ def load_api_operation_ids(docs_dir: Path) -> Set[str]:
     op_ids: Set[str] = set()
     for path in sorted(docs_dir.glob("API__*.yaml")):
         try:
-            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+            raw = load_yaml(path.read_text(encoding="utf-8"))
         except yaml.YAMLError:
             continue
         if not isinstance(raw, dict):
@@ -1260,7 +1269,7 @@ def load_api_channel_ids(docs_dir: Path) -> Set[str]:
     if not api_path.exists():
         return set()
     try:
-        raw = yaml.safe_load(api_path.read_text(encoding="utf-8"))
+        raw = load_yaml(api_path.read_text(encoding="utf-8"))
     except yaml.YAMLError:
         return set()
     if not isinstance(raw, dict):
@@ -1285,7 +1294,7 @@ def load_data_entity_names(data_path: Path) -> Set[str]:
     if not data_path.exists():
         return set()
     try:
-        raw = yaml.safe_load(data_path.read_text(encoding="utf-8"))
+        raw = load_yaml(data_path.read_text(encoding="utf-8"))
     except yaml.YAMLError:
         return set()
     if not isinstance(raw, dict):
@@ -1308,7 +1317,7 @@ def load_data_enum_names(data_path: Path) -> Set[str]:
     if not data_path.exists():
         return set()
     try:
-        raw = yaml.safe_load(data_path.read_text(encoding="utf-8"))
+        raw = load_yaml(data_path.read_text(encoding="utf-8"))
     except yaml.YAMLError:
         return set()
     if not isinstance(raw, dict):
@@ -1336,7 +1345,7 @@ def load_upstream_statuses(docs_dir: Path) -> Dict[str, Optional[str]]:
             out[name] = None
             continue
         try:
-            raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+            raw = load_yaml(p.read_text(encoding="utf-8"))
         except yaml.YAMLError:
             out[name] = None
             continue
@@ -1355,7 +1364,7 @@ def load_ux_data_bearing_surface_ids(docs_dir: Path) -> List[str]:
     surfaces: List[str] = []
     for path in sorted(docs_dir.glob("UX__*.yaml")):
         try:
-            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+            raw = load_yaml(path.read_text(encoding="utf-8"))
         except yaml.YAMLError:
             continue
         if not isinstance(raw, dict):
@@ -1390,7 +1399,7 @@ def load_data_stores(data_path: Path) -> Optional[Dict[str, Any]]:
     if not data_path.exists():
         return None
     try:
-        raw = yaml.safe_load(data_path.read_text(encoding="utf-8"))
+        raw = load_yaml(data_path.read_text(encoding="utf-8"))
     except yaml.YAMLError:
         return None
     if not isinstance(raw, dict):
@@ -1451,7 +1460,7 @@ def load_prd_features(prd_path: Path) -> List[str]:
     if not prd_path.exists():
         return []
     try:
-        raw = yaml.safe_load(prd_path.read_text(encoding="utf-8"))
+        raw = load_yaml(prd_path.read_text(encoding="utf-8"))
     except yaml.YAMLError:
         return []
     if not isinstance(raw, dict):
@@ -1501,7 +1510,7 @@ def load_prd_id_families(prd_path: Path) -> Dict[str, Set[str]]:
     if not prd_path.exists():
         return empty
     try:
-        raw = yaml.safe_load(prd_path.read_text(encoding="utf-8"))
+        raw = load_yaml(prd_path.read_text(encoding="utf-8"))
     except yaml.YAMLError:
         return empty
     if not isinstance(raw, dict):
@@ -1553,7 +1562,7 @@ def load_prd_int_ids(prd_path: Path) -> Set[str]:
     if not prd_path.exists():
         return ids
     try:
-        raw = yaml.safe_load(prd_path.read_text(encoding="utf-8"))
+        raw = load_yaml(prd_path.read_text(encoding="utf-8"))
     except yaml.YAMLError:
         return ids
     if not isinstance(raw, dict):
@@ -2750,7 +2759,7 @@ def load_prd_feature_texts(prd_path: Path) -> Dict[str, str]:
     if not prd_path.exists():
         return out
     try:
-        raw = yaml.safe_load(prd_path.read_text(encoding="utf-8"))
+        raw = load_yaml(prd_path.read_text(encoding="utf-8"))
     except yaml.YAMLError:
         return out
     if not isinstance(raw, dict):
@@ -3222,7 +3231,7 @@ def _current_upstream_hash(docs_dir: Path, rel_file: str) -> Optional[str]:
     index_path = docs_dir / "INDEX.yaml"
     if index_path.exists():
         try:
-            raw = yaml.safe_load(index_path.read_text(encoding="utf-8"))
+            raw = load_yaml(index_path.read_text(encoding="utf-8"))
         except (OSError, yaml.YAMLError):
             raw = None
         if isinstance(raw, dict):
@@ -3247,7 +3256,7 @@ def _shard_ids(docs_dir: Path, pattern: str, key: str) -> Dict[str, str]:
     out: Dict[str, str] = {}
     for path in sorted(docs_dir.glob(pattern)):
         try:
-            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+            raw = load_yaml(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, yaml.YAMLError):
             continue
         if isinstance(raw, dict) and raw.get(key):
@@ -3915,8 +3924,10 @@ def check_unreachable_work_units(
                 # qualifier is itself the assertion (ledger IMP-189); it
                 # still searches the whole joined contract text, unscoped
                 # to one sentence.
+                # Both patterns hold the name literally, so a text without it
+                # cannot match, and the substring test is far cheaper.
                 is_reached = any(
-                    qualified_pat.search(t)
+                    name in t and qualified_pat.search(t)
                     for k, t in unit_texts.items() if k != this_key
                 )
                 if not is_reached:
@@ -3924,7 +3935,7 @@ def check_unreachable_work_units(
                     # in the SAME sentence of the SAME field (ledger IMP-202)
                     # - a purely descriptive mention grants nothing.
                     is_reached = any(
-                        bare_pat.search(s) and _CALL_VERB_RE.search(s)
+                        name in s and bare_pat.search(s) and _CALL_VERB_RE.search(s)
                         for k, sentences in unit_sentences.items() if k != this_key
                         for s in sentences
                     )
@@ -4006,7 +4017,7 @@ def _load_yaml(path: Path) -> Tuple[Any, Optional[str]]:
     if not path.exists():
         return None, f"file not found: {path}"
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = load_yaml(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as e:
         return None, f"YAML parse error in {path}: {e}"
     if raw is None:
@@ -4405,6 +4416,11 @@ def validate_all(arch_path: Path) -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except Exception:
+            pass
     parser = argparse.ArgumentParser(
         description="Validate ARCH.yaml + every ARCH__*.yaml against the sdlc-arch schema."
     )

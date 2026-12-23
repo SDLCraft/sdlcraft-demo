@@ -136,6 +136,15 @@ except ImportError:
     sys.exit(3)
 
 
+def load_yaml(text):
+    """libyaml when installed. A broken file is parsed again in pure Python,
+    whose error quotes the line."""
+    try:
+        return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    except yaml.YAMLError:
+        return yaml.load(text, Loader=yaml.SafeLoader)
+
+
 # =============================================================================
 # ID-family prefix regexes (kept in lockstep with DESIGN.schema.yaml header)
 # =============================================================================
@@ -1179,7 +1188,7 @@ def _index_hashes(docs_dir: Path) -> Dict[str, str]:
     if not idx.exists():
         return {}
     try:
-        raw = yaml.safe_load(idx.read_text(encoding="utf-8"))
+        raw = load_yaml(idx.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError, UnicodeDecodeError):
         return {}
     out: Dict[str, str] = {}
@@ -1256,7 +1265,7 @@ def _load_yaml(path: Path) -> Tuple[Any, Optional[str]]:
     if not path.exists():
         return None, f"file not found: {path}"
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = load_yaml(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as e:
         return None, f"YAML parse error in {path}: {e}"
     if raw is None:
@@ -1494,6 +1503,11 @@ def validate_all(design_path: Path) -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except Exception:
+            pass
     parser = argparse.ArgumentParser(
         description="Validate DESIGN.yaml + its conditional sub-files against the sdlc-design schema."
     )

@@ -43,6 +43,19 @@
 #   * artifact paths under docs/
 #   * upstream ids (FR-NNN, TST-NNN, ...) inside summary / evidence text
 #
+# THE ARCHIVE: the live queue holds live work. `findings.py archive` (repair's
+# Phase 1; refused while a repair run is in progress) moves each `resolved`
+# finding, whole and unchanged, to
+#   .claude/skills-state/sdlc-archive/findings-NNN.yaml
+#   {archive_of: sdlc-findings.yaml, findings: [<entries>]}
+# where NNN = (n-1)//200 of FND-n, zero-padded to three digits. A resolved
+# finding a live entry names in `duplicate_of` or `recurrence_of` stays (and
+# what it names in turn), so the live file validates without the archive.
+# open, triaged, deferred, wontfix and duplicate findings always stay. An id
+# in both files reads from the queue. Every reader of history (recurrence,
+# the id counter, `list --id`, `list --status resolved`, `stats`, `plan`,
+# `reopen`) reads both; a `reopen` moves the finding back.
+#
 # VERSIONING (CLAUDE.md section 10): checks marked "v2" below are ERRORS when
 # findings_file_version >= 2 and WARNINGS on older files; checks marked "v3"
 # (ARTIFACTS_TOUCHED_GATED_VERSION — the SAME floor `resolution.sites_considered`

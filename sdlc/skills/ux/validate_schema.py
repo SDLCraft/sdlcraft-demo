@@ -138,6 +138,15 @@ except ImportError:
     sys.exit(3)
 
 
+def load_yaml(text):
+    """libyaml when installed. A broken file is parsed again in pure Python,
+    whose error quotes the line."""
+    try:
+        return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    except yaml.YAMLError:
+        return yaml.load(text, Loader=yaml.SafeLoader)
+
+
 # =============================================================================
 # ID-family prefix regexes (kept in lockstep with UX.schema.yaml header)
 # =============================================================================
@@ -1082,7 +1091,7 @@ def load_prd_core_workflow_ids(prd_path: Path) -> List[str]:
     if not prd_path.exists():
         return []
     try:
-        raw = yaml.safe_load(prd_path.read_text(encoding="utf-8"))
+        raw = load_yaml(prd_path.read_text(encoding="utf-8"))
     except yaml.YAMLError:
         return []
     if not isinstance(raw, dict):
@@ -1148,7 +1157,7 @@ def load_prd_fr_texts(prd_path: Path) -> Dict[str, str]:
     if not prd_path.exists():
         return {}
     try:
-        raw = yaml.safe_load(prd_path.read_text(encoding="utf-8"))
+        raw = load_yaml(prd_path.read_text(encoding="utf-8"))
     except yaml.YAMLError:
         return {}
     if not isinstance(raw, dict):
@@ -1546,7 +1555,7 @@ def _index_hashes(docs_dir: Path) -> Dict[str, str]:
     if not idx.exists():
         return {}
     try:
-        raw = yaml.safe_load(idx.read_text(encoding="utf-8"))
+        raw = load_yaml(idx.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError, UnicodeDecodeError):
         return {}
     out: Dict[str, str] = {}
@@ -1631,7 +1640,7 @@ def check_downstream_claims(ux: UX, docs_dir: Path) -> List[str]:
     if not arch_path.exists():
         return warns
     try:
-        arch_raw = yaml.safe_load(arch_path.read_text(encoding="utf-8"))
+        arch_raw = load_yaml(arch_path.read_text(encoding="utf-8"))
     except yaml.YAMLError:
         return warns
     if not isinstance(arch_raw, dict):
@@ -1846,7 +1855,7 @@ def _load_yaml(path: Path) -> tuple[Any, Optional[str]]:
     if not path.exists():
         return None, f"file not found: {path}"
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = load_yaml(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as e:
         return None, f"YAML parse error in {path}: {e}"
     if raw is None:
@@ -1946,7 +1955,7 @@ def validate_all(ux_path: Path) -> int:
         prd_state = "missing"
     else:
         try:
-            yaml.safe_load(prd_path.read_text(encoding="utf-8"))
+            load_yaml(prd_path.read_text(encoding="utf-8"))
         except (OSError, yaml.YAMLError, UnicodeDecodeError):
             prd_state = "unreadable"
     prd_ids = load_prd_core_workflow_ids(prd_path)
@@ -2122,6 +2131,11 @@ def validate_all(ux_path: Path) -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except Exception:
+            pass
     parser = argparse.ArgumentParser(
         description="Validate UX.yaml + every UX__*.yaml against the sdlc-ux schema."
     )

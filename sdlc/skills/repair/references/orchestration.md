@@ -140,7 +140,12 @@ never touches.
 
 The session deletes an `inflight/` file the moment it writes that finding's
 resolution; `localize/` and `reports/` stay for the run as its audit trail,
-are committed with it, and are pruned by the next run's Phase 1. Workers write
+are committed with it, and the next run's Phase 1 removes them with
+`findings.py prune-run`: only the two names above, only a copy git holds or one
+whose finding is closed, never one a live finding cites, never while a run is in
+progress. Anything else under `sdlc-repair/` is listed, never deleted.
+Never rename these folders to keep them: a past report is in git
+(`git log --all -- <path>`). Workers write
 only their own file under these folders and the artifacts inside their write
 boundary — never the queue, never the state file, never `docs/INDEX.yaml` bare.
 A helper script or probe (the session's or a worker's) goes in the system temp
@@ -191,7 +196,8 @@ FINDINGS:  each in <abs path>/.claude/skills-state/sdlc-findings.yaml
            (python <abs path to findings.py> list --id FND-NNN --json prints it)
 PRIOR:     (a finding minted mid-run only) <abs path>/localize/FND-NNN.yaml - the report of the
            finding that minted it; most of the walk is already there
-RULES:     <abs path>/references/back-propagation.md   - read it whole; Step 3½ is the write set
+RULES:     read whole with the Read tool, never through the shell - the output is cut:
+           <abs path>/references/back-propagation.md; Step 3½ is the write set
 INDEX:     <abs path>/docs/INDEX.yaml; docs_index.py at <the copy helper-resolution.md picked>
            (--show <symbol>, --refs <symbol>; read artifacts by slice, never whole)
 SNAPSHOT:  <abs path>/.claude/skills-state/sdlc-repair.doctor.json
@@ -204,6 +210,8 @@ SURFACE, NEVER HUNT: a defect you meet while reading what a finding needs, one t
            decision settles is part of this finding: its field_path goes in `located`, never in
            `beside:`. Never read further to find more; never propose a fix for one.
 PINS:      <abs path>/../task/validate_schema.py, module docstring only; absent in the free edition, skip   # edition-ok: demo edition has no task skill; the row is dropped from the brief
+SCRATCH:   <abs: this session's scratch dir, or the system temp dir>/sdlc-<project folder>-<session_id, first 8>/<cluster id>/
+           yours alone, for any helper script or copy; nothing goes in the project
 PRICE:     none - read-only: run no topo_order.py or reslice_embeds.py and copy no docs; the
            fixer prices the edit ("Pricing").
 EJECT:     a member whose walk leaves the cluster's ground gets NO report; name it on EJECTED.
@@ -246,7 +254,7 @@ write_set:                      # the blast radius: the located artifact + every
   - docs/TASKS__demo-api.json
 sites_considered_draft:
   - {artifact: docs/TASKS__demo-api.json, disposition_guess: resliced, how: "--refs: TSK-004 embeds the unit"}
-restamp_only_rows: []           # `docs_index.py --stale` rows marked re-stamp only that touch the write set
+restamp_only_rows: []           # `docs_index.py --stale` re-stamp-only pairs (artifact <- upstream) that touch the write set
 recurrence_of: null
 duplicate_of: null              # another OPEN finding on the same located symbol
 decide_with: []                 # FND ids whose decision or edit is the SAME as this one's; [] when none
@@ -313,7 +321,7 @@ Inside a wave, aggregates run one after another in id order ("Choosing N");
 mutual wait — two aggregates whose located lists each reach below the other's
 write set — runs upstream-first. When the later aggregate moves something
 under the earlier one's downstream artifact, that artifact is re-stamped if
-`--stale` marks it re-stamp-only, and otherwise joins the handoff chain; the
+`--stale` marks that pair re-stamp-only, and otherwise joins the handoff chain; the
 plan stays silent about it. The close-first findings close before wave 1.
 
 **One `AskUserQuestion`**, with the whole table inside it (AUTHORING's
@@ -357,7 +365,8 @@ CHECK FIRST:    (only when the plan lists a possible duplicate) FND-003 may be F
                 FND-002's fix, report FND-003 duplicate (duplicate_of FND-002) if its defect is gone.
 LOCALIZE:       <abs path>/localize/FND-002.yaml, FND-003.yaml, FND-004.yaml
 GATE ANSWERS:   <abs path>/gate/answers.yaml   (a decided field is authored from here, never re-decided)
-RULES:          <abs path>/references/forward-propagation.md - read it whole;
+RULES:          read whole with the Read tool, never through the shell - the output is cut:
+                <abs path>/references/forward-propagation.md;
                 back-propagation.md only if a walk proves wrong
 SNAPSHOT:       <abs path>/.claude/skills-state/sdlc-repair.doctor.json
                 (pairs listed there are held, never stamped, unless answers.yaml marks one re-stamped)
@@ -479,19 +488,22 @@ session, before the next wave is dispatched:
    and `python "${CLAUDE_SKILL_DIR}/validate_findings.py"`, bare, exit codes
    captured - the drain reads only pair facts from the doctor's JSON (step 1's
    validator exits come from the reports), so it asks for no deeper sweep;
-3. re-stamp the **re-stamp-only rows**: `docs_index.py --stale` marks a row
-   `re-stamp only` when nothing the downstream artifact references or cites
-   changed, so its "review" is empty and the stamp's claim is true — but the
+3. re-stamp every **re-stamp-only pair**, one inside a mixed row included:
+   `docs_index.py --stale --json` lists them per row in
+   `restamp_only_upstreams` (the text row: `… moved, re-stamp only`; a copy
+   that writes no such key: every upstream of a row whose `restamp_only` is
+   true). Nothing the downstream artifact references or cites changed there,
+   so the "review" is empty and the stamp's claim is true — but the
    row is never itself diffed against the snapshot for pre-existence: a row
    is pre-existing only when EVERY (artifact, upstream) pair it names is
    already in `provenance_drift` (the Phase 2 `doctor.py --provenance --json`
    pairs, re-run and diffed pair by pair — never the `--stale` row count),
    stamped right after the plan gate; a row naming even one pair the
-   snapshot lacks is wave-caused, stamped at that wave's drain instead — with
-   `--upstream <the moved file>` and `--hold-upstream` for every other
+   snapshot lacks is wave-caused, stamped at that wave's drain instead — each
+   pair with `--upstream <the moved file>` and `--hold-upstream` for every other
    upstream the artifact records, then reads the `re-stamped …` printout
    exactly as surgical step 5 prescribes. This is the ONE case where a pair
-   in the Phase-2 snapshot is stamped. A row with real item drift inside a
+   in the Phase-2 snapshot is stamped. A pair with real item drift inside a
    pending aggregate's boundary belongs to that worker; outside every
    boundary, a pair the Phase-2 snapshot lacks waits for the last drain's
    review (step 9) and any other pair joins the handoff chain;
@@ -559,9 +571,10 @@ session, before the next wave is dispatched:
    tool that wrote `stale_pairs_at_start` at Phase 2, so both sides read
    alike; never the bare `doctor.py --provenance --json`, which is sha only
    and blind to a pair whose text outside the indexed items moved - and take
-   every (artifact, upstream) pair of a row not marked `restamp_only` that
-   `stale_pairs_at_start` does not hold: it was fresh at the start, so its
-   whole upstream delta is the run's. ONE read-only worker on the localize
+   every (artifact, upstream) pair a row names, moved or missing, that is not
+   in its `restamp_only_upstreams` (a copy that writes no such key: not of a
+   row whose `restamp_only` is true) and that `stale_pairs_at_start` does not
+   hold: it was fresh at the start, so its whole upstream delta is the run's. ONE read-only worker on the localize
    model (paths in its brief: the pairs, `docs_index.py --drift <artifact>`
    per pair, the reports' `swept_tokens`; no git history is assumed) says per
    pair what it grepped and returns `RESTAMP` or `OWED <site>`. The session
@@ -645,7 +658,7 @@ counts as one worker on the round card.
 ## What the session never delegates
 
 The doctor sweep and its snapshot; `findings.py add | cluster | plan | reopen |
-validate`; the Phase-6 resolution write (from reports, never from memory);
+validate | archive | prune-run`; the Phase-6 resolution write (from reports, never from memory);
 `doctor.py --quick` and `validate_findings.py` at every drain; the bare
 `docs_index.py` regenerate through the project's copy; the re-stamp-only
 stamps and the last drain's reviewed stamps; the consolidated chain; `lessons.py record-run`; `autocommit.py`; the
@@ -778,7 +791,9 @@ not worked: *outside the chosen extent* / *relocated to <stage> after that
 wave closed* / *its worker stopped on a question the run could not answer*.
 It is the row that makes a narrowed run honest. `Handoffs:` names how many
 re-runs are owed across how many findings and the first command; the full
-chain is printed once, above the card. `Parked:` prints only when this run
+chain is printed once, above the card. `Archived:` prints only when Phase 1's
+`findings.py archive` moved at least one closed finding out of the live queue:
+the count, omitted at 0 (`list --id` still finds each). `Parked:` prints only when this run
 parked latent findings: how many, which, and that the next run offers them.
 `Workers:` says what was dispatched on which model — the localize workers, the
 findings they covered, N with its source and its effective value, and each role's
@@ -794,6 +809,7 @@ Verified:  arch exit 0 · test exit 0 · task exit 0 · reslice --check exit 0 �
 Stale:     demo-api/TSK-003, demo-api/TSK-004 will be offered for regeneration
 Remaining: 1 open, not worked this run — FND-005 (outside the chosen extent: first wave)
 Parked:    2 latent findings parked (FND-008, FND-009) - the next /sdlc:repair run offers to work them
+Archived:  12 closed findings moved out of the live queue
 Handoffs:  2 re-runs owed for FND-004 — first: /sdlc:test demo-api --reconcile (each prints the next; the last routes back here)
 Workers:   6 localize workers over 14 findings (N 6 remembered, effective 6, model sonnet remembered), 3 fixers one at a time (model opus default) - 1 relocated, 0 blocked
 Commit:    a1b2c3d  /sdlc:repair → 3 findings closed at prd/arch, 1 handed off

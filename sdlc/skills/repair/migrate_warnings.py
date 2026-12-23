@@ -72,6 +72,16 @@ except ImportError:  # pragma: no cover
     )
     raise SystemExit(3)
 
+
+def load_yaml(text):
+    """libyaml when installed. A broken file is parsed again in pure Python,
+    whose error quotes the line."""
+    try:
+        return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    except yaml.YAMLError:
+        return yaml.load(text, Loader=yaml.SafeLoader)
+
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from warning_item import parse_warnings  # noqa: E402
 
@@ -155,7 +165,7 @@ def migrate_yaml(path, dry_run):
             j -= 1
         block = "\n".join([field + ":"] + lines[i + 1:j])
         try:
-            parsed = yaml.safe_load(block) or {}
+            parsed = load_yaml(block) or {}
         except yaml.YAMLError as exc:
             notes.append("%s did not parse (%s) - left as it is" % (field, exc))
             out.extend(lines[i:j])
@@ -234,6 +244,11 @@ def bump(path, converted, by=DEFAULT_BY):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except Exception:
+            pass
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--path", help="one artifact to migrate")
     ap.add_argument("--all", action="store_true", help="every artifact under docs/")

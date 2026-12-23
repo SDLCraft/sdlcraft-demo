@@ -362,8 +362,10 @@ skip the pin read and say so in the walk.
 The write set is the located artifact(s) plus every artifact a checklist
 entry will be *edited*, *stamped* or *re-sliced* in — an entry the fix will
 leave *unaffected* or *deferred* is a `sites_considered` line, not a write.
-Add the `docs_index.py --stale` rows marked `re-stamp only` that name a file
-in the set to `restamp_only_rows`; the session stamps those between waves.
+Add the `docs_index.py --stale --json` re-stamp-only pairs that name a file in
+the set (a row's `restamp_only_upstreams`, a mixed row's included; no such
+key: the rows whose `restamp_only` is true) to `restamp_only_rows`; the session
+stamps those between waves.
 
 ## Step 4 — Confidence, and when to ask
 
@@ -395,7 +397,8 @@ finding that matched only by name carries `resembles: FND-NNN` instead: read
 that finding's resolution and check whether it repeats. `resembles` never ranks
 `re-invoke` first; `recurrence_of` alone does. A recurrence
 means the earlier repair's propagation stopped short, or the earlier
-localization was wrong. Read the earlier finding's resolution before walking:
+localization was wrong. Read the earlier finding's resolution before walking
+(`findings.py list --id FND-NNN --json` prints it, from the archive too):
 its `located_stage`, `artifacts_touched` and `propagation` hops say which hop
 was never verified (the FND-016 → FND-023 → FND-034 shape). At the gate, say
 **"repaired before as FND-NNN (came back Nx)"**, put **`re-invoke` in
