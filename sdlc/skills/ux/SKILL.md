@@ -108,7 +108,7 @@ Classify `$ARGUMENTS`:
 
 ### Phase 1 — Resume check
 
-First run `python .claude/sdlc/autocommit.py begin --skill ux` (absent or older → skip).
+First run `python .claude/sdlc/autocommit.py begin --skill ux` (absent or older → skip). Read `${CLAUDE_SKILL_DIR}/../prd/references/engineering-principles.md` before you recommend anything.
 Then check for `.claude/skills-state/sdlc-ux.state.yaml`:
 
 - If it exists with `status: in_progress`, ask:
@@ -789,4 +789,4 @@ Keep it humane:
 Version history: [`CHANGELOG.md`](CHANGELOG.md) - maintainer-facing,
 not loaded into a run's context.
 
-skill_version: "1.32"
+skill_version: "1.33"

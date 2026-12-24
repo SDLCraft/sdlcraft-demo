@@ -7,6 +7,10 @@ fix, so each entry's one-line summary is the answer to "did a later
 version address this?". Newest first; the top version must equal the
 `skill_version` at the end of `SKILL.md` (`lint_skill_versions.py`).
 
+## 1.21 (2026-12-24) — recommendations are checked against shared engineering principles
+
+Before it recommends anything, the skill reads the new `prd/references/engineering-principles.md` (ledger IMP-347): seven rules, and an option that breaks one is never the recommended one. Pin: `prd/_smoke/recommendation_principles_lockstep_selftest.py` (it proves the file is reached, not that a recommendation changes).
+
 ## 1.20 (2026-12-23) — the validator parses with libyaml and writes UTF-8 whatever the console
 
 Loader (ledger IMP-324): the validator parses with libyaml where installed and falls back to the pure-Python loader, whose error quotes the line, when it is not or when the parse fails. A tab that only the pure-Python loader refused now passes. Pin: `lint_output_style.py`.

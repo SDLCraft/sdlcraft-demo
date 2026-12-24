@@ -305,6 +305,11 @@ Every `docs_index.py` call runs the copy
 run: an installed copy older than the plugin's counts as absent. The bare
 regenerate in Phase 5 is the exception that file names.
 
+**Callers of a changed unit.** A fix that changes what a work_unit returns or
+accepts lists each of its callers as its own site: the `via_unit` edges into it
+and every unit whose contract names it. `--refs` folds them into one
+`internal_edges` entry.
+
 **Token sweep.** A fix that REMOVES, RENAMES, or ADDS a named token (an input
 parameter, a CLI flag, a field, an enum member, a literal), or changes a
 member's SHAPE (its type, arity, optionality), has sites `--refs` cannot see —

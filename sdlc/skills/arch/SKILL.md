@@ -305,7 +305,7 @@ relevant phase under **System themes** / **Container themes**.
 
 ### Phase 1 — Resume check
 
-First run `python .claude/sdlc/autocommit.py begin --skill arch` (absent or older → skip).
+First run `python .claude/sdlc/autocommit.py begin --skill arch` (absent or older → skip). Read `${CLAUDE_SKILL_DIR}/../prd/references/engineering-principles.md` before you recommend anything.
 Then check for `.claude/skills-state/sdlc-arch.state.yaml`:
 
 - If it exists with `status: in_progress` and the same **mode** as the
@@ -726,12 +726,12 @@ mode.
    feature. Waive per component with `work_units_waiver` when an FR is realized
    purely by wiring.
 10. `internal_and_external_edges` — `critical` synthesis (see
-    `references/edge-derivation.md`). Once components carry `code_location`,
-    keep the call graph **layering-legal**: a `calls`/`reads`/`writes` edge
-    between *peer* components (same layer / sibling archetype) is realized by
-    a runtime composition root, NOT a direct sideways import — retarget it
-    through the composing component or flag a `WRN-NNN`. See
-    `references/edge-derivation.md` → "Edges vs imports".
+    `references/edge-derivation.md`). Once components carry `code_location`, keep
+    the call graph **layering-legal**: a `calls`/`reads`/`writes` edge between
+    *peer* components (same layer / sibling archetype) is realized by a runtime
+    composition root, NOT a direct sideways import — retarget it via the composing
+    component or flag a `WRN-NNN` (that file → "Edges vs imports"). Then check
+    each shared unit's contract against its callers (→ "Callers of one unit").
 
 #### Tier mechanics
 
@@ -864,14 +864,14 @@ This phase replaces Phases 3–6 when invocation starts with `-d`.
      in `docs/ARCH__<container>.yaml`. `<container>` must exist in
      `ARCH.yaml.containers[].container_id`; if not, list valid
      container_ids and abort.
-2. Run candidate-edge collection per `references/edge-derivation.md`:
-   parse API.yaml resources, DATA store bindings, UX surface usage, and
-   any free-text `overview`/`purpose` fields for canonical name matches.
-   In system scope, also run roll-up rule S6: read every drilled
-   container file's `external_edges` and propose missing system rows as
-   ADDs. In container scope, sweep `via_unit` backfill over ALL `calls`
-   edges — internal AND external-to-sibling — not just the
-   intra-container ones.
+2. Run candidate-edge collection per `references/edge-derivation.md`: parse
+   API.yaml resources, DATA store bindings, UX surface usage, and any free-text
+   `overview`/`purpose` fields for canonical name matches. In system scope, also
+   run roll-up rule S6: read every drilled container file's `external_edges` and
+   propose missing system rows as ADDs. In container scope, sweep `via_unit`
+   backfill over ALL `calls` edges — internal AND external-to-sibling, not just
+   the intra-container ones — then run its "Callers of one unit" check (`-d`
+   writes no contract).
 3. Diff the derived edge set against the currently-stored edges in the
    affected nodes.
 4. Present the diff for each node as a numbered list (add / remove /
@@ -1216,4 +1216,4 @@ The architecture interview can be long. Keep it humane:
 Version history: [`CHANGELOG.md`](CHANGELOG.md) - maintainer-facing,
 not loaded into a run's context.
 
-skill_version: "1.31"
+skill_version: "1.32"

@@ -128,7 +128,7 @@ Classify `$ARGUMENTS`:
 
 ### Phase 1 — Resume check
 
-First run `python .claude/sdlc/autocommit.py begin --skill design` (absent or older → skip).
+First run `python .claude/sdlc/autocommit.py begin --skill design` (absent or older → skip). Read `${CLAUDE_SKILL_DIR}/../prd/references/engineering-principles.md` before you recommend anything.
 Then check `.claude/skills-state/sdlc-design.state.yaml`:
 
 - `status: in_progress` → ask: *"I found an unfinished design session from
@@ -653,4 +653,4 @@ wasn't measured. The full stance and how it sounds: `references/designer-stance.
 Version history: [`CHANGELOG.md`](CHANGELOG.md) - maintainer-facing,
 not loaded into a run's context.
 
-skill_version: "1.20"
+skill_version: "1.21"

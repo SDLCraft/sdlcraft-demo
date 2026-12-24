@@ -7,6 +7,12 @@ fix, so each entry's one-line summary is the answer to "did a later
 version address this?". Newest first; the top version must equal the
 `skill_version` at the end of `SKILL.md` (`lint_skill_versions.py`).
 
+## 1.32 (2026-12-24) — a unit with several callers has its contract checked against each of them; recommendations are checked against shared engineering principles
+
+Callers of one unit (ledger IMP-346): `references/edge-derivation.md` gains a check that runs once the edges name the callers. A unit that bounds, samples, approximates, orders or walks is settled per caller; every direction value is defined and each caller names the one it passes; where callers differ the user is asked once, with the exact, complete answer as the default and the cap as a named parameter. Prose, no validator warning: in one project 40 of 311 units have several callers and nothing could discharge it. Pin: `_smoke/caller_needs_selftest.py`.
+
+Before it recommends anything, the skill reads the new `prd/references/engineering-principles.md` (ledger IMP-347): seven rules, and an option that breaks one is never the recommended one. Pin: `prd/_smoke/recommendation_principles_lockstep_selftest.py` (it proves the file is reached, not that a recommendation changes).
+
 ## 1.31 (2026-12-23) — the validator parses with libyaml (94 s to 7 s on a large project) and writes UTF-8 whatever the console
 
 Loader (ledger IMP-324): the validator parses with libyaml where installed and falls back to the pure-Python loader, whose error quotes the line, when it is not or when the parse fails; the unreachable-unit check skips texts that do not hold the name. On aicf 94 s became 7 s with identical output. A tab that only the pure-Python loader refused now passes. Pin: `lint_output_style.py`.

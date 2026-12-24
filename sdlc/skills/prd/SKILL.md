@@ -101,7 +101,7 @@ Classify `$ARGUMENTS`:
 
 ### Phase 1 — Resume check
 
-First run `python .claude/sdlc/autocommit.py begin --skill prd` (absent or older → skip).
+First run `python .claude/sdlc/autocommit.py begin --skill prd` (absent or older → skip). Read `references/engineering-principles.md` before you recommend anything.
 Then check for `.claude/skills-state/sdlc-prd.state.yaml`:
 
 - If it exists with `status: in_progress`, ask: "I found an unfinished
@@ -706,4 +706,4 @@ The interview is potentially long. Keep it humane:
 Version history: [`CHANGELOG.md`](CHANGELOG.md) - maintainer-facing,
 not loaded into a run's context.
 
-skill_version: "1.27"
+skill_version: "1.28"

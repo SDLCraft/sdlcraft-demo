@@ -7,6 +7,12 @@ fix, so each entry's one-line summary is the answer to "did a later
 version address this?". Newest first; the top version must equal the
 `skill_version` at the end of `SKILL.md` (`lint_skill_versions.py`).
 
+## 1.37 (2026-12-24) — the plan gate never recommends an option that breaks an engineering principle; a contract fix lists every caller as a site
+
+Principles at the gate (ledger IMP-347): Phase 3 and `references/orchestration.md` say to read `prd/references/engineering-principles.md` again before the question is built, whoever wrote the option; both worker briefs carry a `PRINCIPLES:` row. The rejected recommendation behind this came from the session, not from a worker. Pin: `prd/_smoke/recommendation_principles_lockstep_selftest.py`.
+
+Callers as sites (ledger IMP-346): a fix that changes what a work_unit returns or accepts lists each caller, because `--refs` folds them into one `internal_edges` entry. Pin: `arch/_smoke/caller_needs_selftest.py`.
+
 ## 1.36 (2026-12-23) — resolved findings move to an archive; an ended run's reports are pruned; Phase 2 runs one doctor sweep instead of two; the drain stamps by pair, also inside a mixed row
 
 Findings archive (ledger IMP-339): `findings.py archive`, called at the start of a run, moves every `resolved` finding that no live entry names to `.claude/skills-state/sdlc-archive/findings-NNN.yaml` (200 ids per file). Every reader of history reads queue and archive together: next id, recurrence, `plan`, `list --id`, `list --status resolved`, `stats`, `reopen`, `validate_findings.py`, and doctor's watch on resolved findings. The queue is now written atomically. wontfix, duplicate and deferred entries stay live, because new reports are matched against them. On a copy of aicf's queue 758 of 854 findings moved, 5.3 MB to 184 KB. Pins: `_smoke/findings_selftest.py`, `_smoke/doctor_selftest.py`.

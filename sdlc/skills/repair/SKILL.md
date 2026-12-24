@@ -152,7 +152,7 @@ neither is ever asked. Order: **flag > remembered value > opus**.
 
 ### Phase 1 — Session & queue
 
-First run `python .claude/sdlc/autocommit.py begin --skill repair` (absent or older → skip).
+First run `python .claude/sdlc/autocommit.py begin --skill repair` (absent or older → skip). Read `${CLAUDE_SKILL_DIR}/../prd/references/engineering-principles.md` before you recommend anything.
 Then, except under `--check`, run `python "${CLAUDE_SKILL_DIR}/findings.py" archive` and directly after it
 `python "${CLAUDE_SKILL_DIR}/findings.py" prune-run` - closed findings leave the live queue, an ended run's reports go (git keeps
 the committed ones), and a moved count above 0 is the card's `Archived:` row.
@@ -348,14 +348,14 @@ option's `preview`, never in chat markdown the same turn):
   `defer FND-…: <reason>`, `wontfix FND-…`, `accept-as-is FND-…
   (expected_count N)`, `it's the skill FND-…`, `it's the generated code
   FND-…`);
-- one question per **missing decision** — a finding whose walk would route
-  to `re-invoke` for want of ONE decision this run can take (which component
-  owns a new unit, what it is called, which of two contradictory values is
-  right): the worker's proposal at position 1 with its `basis`, *hand it off*
-  last. Answered, the finding is authored in this run (`additive`); declined,
-  it is a handoff and the run carries on. Findings a localizer links with
-  `decide_with` share one aggregate and ONE question, its answer written under
-  every linked id. Four per call; a fifth goes in a second call before wave 2.
+- one question per **missing decision** — a finding whose walk would route to `re-invoke` for want of ONE
+  decision this run can take (which component owns a new unit, what it is called, which of two contradictory
+  values is right): the worker's proposal at position 1 with its `basis` unless it breaks a principle, *hand it
+  off* last. Read `engineering-principles.md` again before you build this call: no option that breaks one stands
+  at position 1, a worker's proposal included. The sound option goes there; if none is known, the question
+  carries no recommendation. Answered, the finding is authored in this run (`additive`); declined, it is a
+  handoff and the run carries on. Findings a localizer links with `decide_with` share one aggregate and ONE
+  question, its answer written under every linked id. Four per call; a fifth goes in a second call before wave 2.
 
 Per finding the table shows the **walk** (surfacing site → stages examined →
 chosen source → why), the proposed mode (`surgical` / `additive` /
@@ -820,4 +820,4 @@ which is why the two are separate skills. The workers are opus by default for th
 Version history: [`CHANGELOG.md`](CHANGELOG.md) - maintainer-facing,
 not loaded into a run's context.
 
-skill_version: "1.36"
+skill_version: "1.37"

@@ -239,3 +239,5 @@ rows:
   - {project: "41f0233f-6a58-4925-b1ae-e378e2dff61d", lsn_id: LSN-215, status: resolved, imp_id: IMP-327, fixed_in: "0.9.31", "on": "2026-12-23"}
   - {project: "41f0233f-6a58-4925-b1ae-e378e2dff61d", lsn_id: LSN-216, status: resolved, imp_id: IMP-330, fixed_in: "0.9.31", "on": "2026-12-23"}
   - {project: "41f0233f-6a58-4925-b1ae-e378e2dff61d", lsn_id: LSN-217, status: resolved, imp_id: IMP-331, fixed_in: "0.9.31", "on": "2026-12-23"}
+  - {project: "41f0233f-6a58-4925-b1ae-e378e2dff61d", lsn_id: LSN-218, status: resolved, imp_id: IMP-346, fixed_in: "0.9.32", "on": "2026-12-24"}
+  - {project: "41f0233f-6a58-4925-b1ae-e378e2dff61d", lsn_id: LSN-219, status: resolved, imp_id: IMP-347, fixed_in: "0.9.32", "on": "2026-12-24"}

@@ -284,6 +284,32 @@ surface has `interactions[].effect: call_api`:
 - external: `{ from: api-client, to: <backend-container>/<resource>-controller, type: calls }`
   (or just `<backend-container>` if no controller component is defined).
 
+### Callers of one unit - check the contract against each
+
+A unit's contract is drafted before its callers are wired, so it easily fits only
+the caller that was in view. Once `via_unit` is pinned, list each unit with two
+or more callers: the `via_unit` edges into it (other shards' `external_edges`
+too) and every unit whose contract names it. A named caller with no edge gets
+one; a same-component caller has no edge form.
+
+Where such a unit bounds, samples, approximates, orders or walks, read each
+caller's contract and the requirements the unit implements (a cap or shortcut
+stated there and missing from the contract counts), and settle per caller: exact
+or approximate, complete or capped, which direction.
+
+- Define every mode or direction value in the unit's `inputs`, also when it has
+  one caller. Each caller's own contract names the value it passes: an internal
+  edge has no field for it.
+- Where all callers need the same, tighten the contract to say so. Where they
+  differ, ask once, with the exact, complete answer as the default at position 1;
+  the shortcut or cap is a named parameter that the one caller passes, and the
+  `output` says what was left out.
+- A cap or shortcut an upstream requirement puts on every caller is a finding for
+  `/sdlc:repair`, never copied. So is a unit in another container's shard: never
+  edit it.
+- Persist a changed unit to `defined_components`, or the write phase restores the
+  old contract. Under `-d` write no contract: append the gap to `finding_notes`.
+
 ## Endpoint resolution
 
 Every derived edge must resolve to an **existing graph node**:

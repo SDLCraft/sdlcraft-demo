@@ -198,6 +198,7 @@ PRIOR:     (a finding minted mid-run only) <abs path>/localize/FND-NNN.yaml - th
            finding that minted it; most of the walk is already there
 RULES:     read whole with the Read tool, never through the shell - the output is cut:
            <abs path>/references/back-propagation.md; Step 3½ is the write set
+PRINCIPLES: <abs path>/../prd/references/engineering-principles.md - read it; no proposal breaks one
 INDEX:     <abs path>/docs/INDEX.yaml; docs_index.py at <the copy helper-resolution.md picked>
            (--show <symbol>, --refs <symbol>; read artifacts by slice, never whole)
 SNAPSHOT:  <abs path>/.claude/skills-state/sdlc-repair.doctor.json
@@ -337,11 +338,14 @@ recommended option's `preview`, never in chat markdown the same turn):
   `it's the skill FND-…`, `it's the generated code FND-…` (the Quick
   reference vocabulary, unchanged).
 - Q2–Q4, one per `missing_decision`, single-select, the worker's proposal at
-  position 1 with its `basis` in the description, *hand it off* as the last
-  option. The decisions of the findings one `decide_with` unit links are asked
-  as ONE question, and its answer is written under every linked id. A fifth
-  decision goes in a second call before wave 2 — never a second extent
-  question.
+  position 1 with its `basis` in the description unless it breaks a principle,
+  *hand it off* as the last option. Read `engineering-principles.md` again
+  before you build this call: no option that breaks one stands at position 1, a
+  worker's proposal included. The sound option goes there; if none is known,
+  the question carries no recommendation. The decisions of the findings one
+  `decide_with` unit links are asked as ONE question, and its answer is written
+  under every linked id. A fifth decision goes in a second call before wave 2 —
+  never a second extent question.
 
 Record every answer in `gate/answers.yaml` and the state file's `plan:`
 before the first dispatch. A finding whose decision was taken here is
@@ -368,6 +372,7 @@ GATE ANSWERS:   <abs path>/gate/answers.yaml   (a decided field is authored from
 RULES:          read whole with the Read tool, never through the shell - the output is cut:
                 <abs path>/references/forward-propagation.md;
                 back-propagation.md only if a walk proves wrong
+PRINCIPLES:     <abs path>/../prd/references/engineering-principles.md - read it; no edit breaks one
 SNAPSHOT:       <abs path>/.claude/skills-state/sdlc-repair.doctor.json
                 (pairs listed there are held, never stamped, unless answers.yaml marks one re-stamped)
 WRITE BOUNDARY: docs/ARCH__demo-api.yaml, docs/TEST-STRATEGY__demo-api.yaml, docs/TASKS__demo-api.json.
