@@ -128,8 +128,9 @@ batch.
 
 ## The channel rule — content rides inside the question
 
-Canonical statement: AUTHORING §18 (this section holds the worked examples;
-that one is what every citing skill points at). A hard rendering constraint
+This section is the shipped statement of the rule, with the worked examples;
+every citing skill points at it (AUTHORING §18 is the maintainer's copy and
+does not ship). A hard rendering constraint
 shapes every flow in this file: **markdown printed
 to the chat in the same turn as a tool call may not be rendered to the user.**
 Therefore:
@@ -144,9 +145,15 @@ Therefore:
 - **Markdown followed by a TYPED reply is fine only when the turn ends with
   the markdown** (no same-turn tool call after it) — SKILL.md's Phase 3 idea
   summary and Phase 5 pre-fill blocks work exactly this way.
-- When `preview` is unavailable (a multi-select question, or a harness
-  without it), fold a compact draft into the question text and keep the full
-  text in the option description.
+- **`preview` is unavailable** on a multi-select question, in a harness
+  without it, and when the host **refuses** the field: the whole call fails,
+  so nothing was asked. After a refusal, re-issue the whole call with every
+  `preview` removed, and send no `preview` again in this session. Where the
+  content goes without it:
+  - Text that fits goes into the question text (the compact part the decision
+    turns on) and the option descriptions.
+  - Text that does not fit goes to a file: the question text names its path
+    and carries the compact rows the decision turns on.
 
 The scope-completeness sweep below has always done this correctly —
 candidates ride in option labels/descriptions. Downstream skills reference

@@ -300,7 +300,7 @@ is what belongs in `Attention:` — do not drop it.
 Wrote:     .claude/sdlc/docs_index.py + lessons.py + findings.py + bump_artifact.py
            + autocommit.py + plugin_root.py, .claude/rules/*, docs/INDEX.yaml, the docs hook in
            .claude/settings.json, the static CLAUDE.md section, the plugin-version marker
-Status:    complete - /sdlc:prd can run
+Status:    complete
 Sharing:   lesson reports are {sent automatically | offered each time | not
            shared} - change it with: python .claude/sdlc/lessons.py consent
 Commits:   every /sdlc:* run commits its own files: {on | off} - change it
@@ -315,7 +315,7 @@ Why new:   the artifacts and state files on disk are the handoff, not this
 ```
 
 In own-toolchain mode the `Status:` row reads
-`partial - own index toolchain kept; shared helpers installed - /sdlc:prd can run`
+`partial - own index toolchain kept; shared helpers installed`
 and `Wrote:` lists only what the log says was copied.
 
 **Compute the `Next:` row; never copy the example.** For `/sdlc:setup` it
@@ -323,8 +323,11 @@ resolves to:
 
 - **`wire_setup.py` exited non-zero, or the user declined the plan** → `Next:` is
   `/sdlc:setup` again, and `Status:` says what is still unwired.
-- **Installed cleanly (complete or partial)** → `/sdlc:prd`, the pipeline
-  successor. `setup` is not sharded and has no other successor.
+- **Installed cleanly (complete or partial)** → the command `wire_setup.py`
+  printed after `NEXT:`, with the reason under it. The statusboard computes it
+  from the artifacts, so a new project gets `/sdlc:prd` and a re-run gets the
+  stage the project is at. `nothing queued` → write that and its reason, no
+  command.
 
 ## Re-running / updating
 Re-run any time the generator or a helper improves (this skill is the source of
@@ -360,4 +363,4 @@ versions, and refreshes the index. Use `--dry-run` to preview.
 Version history: [`CHANGELOG.md`](CHANGELOG.md) - maintainer-facing,
 not loaded into a run's context.
 
-skill_version: "1.36"
+skill_version: "1.37"

@@ -47,7 +47,8 @@ in prose and a renderer guessed a fourth shape, because nothing required
 recording that those sites were even looked at). A site leaves the list in
 exactly one of four ways — *edited*, *re-sliced* (a task embed moved by
 `reslice_embeds.py`), *unaffected* with a `how` clause saying why (a sweep
-count stands in for the reason: `"sweep <token>: N hits"`), or *deferred*
+that found nothing stands in for the reason; a file a swept token hits says
+`sweep <token>: N hits - why`), or *deferred*
 with a `reason` saying why it stays untouched on purpose. A site that is none
 of the four at the end of Phase 4 is an incomplete propagation, and the
 finding does not close — SKILL.md Phase 6 says which state it waits in, per
@@ -129,8 +130,9 @@ Nothing in this sequence is a hand edit to a task JSON.
    above). Task embeds are
    not edited here — step 6 moves them. **Token sweep:** when the fix
    REMOVES, RENAMES, or ADDS a named token (an input parameter, a CLI flag, a
-   field, an enum member, a literal), or changes a member's SHAPE (its type,
-   arity, optionality), the reference graph cannot see every
+   field, an enum member, a literal), changes a member's SHAPE (its type,
+   arity, optionality), or REPLACES a value other text may quote (a command, a
+   message, a number, a path), the reference graph cannot see every
    site that restates or should restate it — a removed/renamed name is
    referenced by nothing (it no longer exists to point at), and an ADDED
    field's shape is typically restated in prose by its siblings and readers
@@ -147,11 +149,15 @@ Nothing in this sequence is a hand edit to a task JSON.
    it sits in — a block list puts one member per line) names two or more
    siblings is an enumeration the new member is missing from, and a changed
    SHAPE is swept on the old shape's own words — the rule is back-propagation.md
-   "Token sweep". Every hit joins the checklist — and
+   "Token sweep". A REPLACED value is swept on the OLD value, in its most
+   distinctive form; the new text may contain it, so a hit count alone does
+   not tell old from new: read every hit. Every hit joins the checklist — and
    becomes its own `sites_considered` entry — leaving it the same four ways,
-   changelog lines excepted; the typical miss is a sibling test or a sibling
-   prose restatement in the very file you just edited — one run reconciled
-   five artifacts and shipped a test that still passed the removed parameter.
+   changelog lines excepted; an unaffected file a swept token hits says
+   `sweep <token>: N hits - why`. The typical miss is a sibling test or a
+   sibling prose restatement in the very file you just edited — one run
+   reconciled five artifacts and shipped a test that still passed the removed
+   parameter.
    A fix worker edits only inside its write boundary, and records every key it
    grepped in the report's `swept_tokens`: a hit in an artifact outside the
    boundary is never edited and never `unaffected` for lying outside it — name
@@ -206,6 +212,12 @@ Nothing in this sequence is a hand edit to a task JSON.
    landed in a TASKS.json that already owed a TEST-STRATEGY reconcile:
    following the step would have forged it, skipping it drew the "missed
    stamp" label.
+
+   **Open the marked cites before the stamp.** Run
+   `docs_index.py --drift docs/<artifact>` first: an artifact in which `--drift`
+   marks a changed item `[referenced here]` or `[cited in prose xN]` gets an
+   `--upstream` stamp only after those cites were opened, and its
+   `sites_considered` disposition says so.
 
    **Hold every recorded upstream this run did not review.** `--stamp`
    re-hashes EVERY upstream the artifact already records, not only the ones
@@ -321,9 +333,15 @@ tag), so a stripped line loses meaning.
 4. **Carry it downstream.** Source first, then the surgical sequence above
    from step 4 on: stamp what you reconciled (step 5), re-slice the embeds
    copied from each changed symbol (step 6), verify (step 7). The built tasks
-   this leaves stale moved only in their text or context, not in behaviour:
-   price them (step 8) and ack them at the code plan gate by moved-key class,
-   with a reason naming the key; they are not rebuilt.
+   this leaves stale are meant to have moved only in their text or context.
+   Price them (step 8), then hand code the evidence per task: write
+   `.claude/skills-state/sdlc-repair/adopt-<FND>.json` as
+   `{qid: {verdict, evidence}}`, `verdict` being `adopt` or `regenerate`. Each
+   task gets one `evidence` line naming every moved key and entity/enum its
+   stale row lists, the rewritten field and the reviewer's verdict from step 3;
+   where the reviewer found an obligation that moved, or did not read the field,
+   the verdict is `regenerate`. Name the file in `resolution.summary`; the code
+   plan gate applies it with `topo_order.py --adopt-manifest <file>`. <!-- edition-ok: demo edition skips step 8 (SKILL.md Phase 4) -->
 
 Re-run `history_scan.py --check` last: zero fields, or each remaining one named
 on the resolution with the reason it is correct.

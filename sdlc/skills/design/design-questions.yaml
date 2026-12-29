@@ -135,9 +135,10 @@ questions:
     question: "Which visual direction should this product take?"
     hint: >
       The designer's opening move: 3-4 concrete directions, each a spec card
-      in the option preview (bg/surface/accent hex, display + body typeface,
-      density, radius, elevation, component style, motion, bold dimension,
-      one-line why), with the agent's pick at position 1 and the reason tied
+      (bg/surface/accent hex, display + body typeface, density, radius,
+      elevation, component style, motion, bold dimension, one-line why) in the
+      option preview, or in its description when preview is unavailable, with
+      the agent's pick at position 1 and the reason tied
       to the PRD persona/intent. Brand or existing tokens present -> position 1
       is a STRONG "stay on <brand>" and the rest are close variations inside
       it; greenfield -> distinct directions ordered by-the-book -> refined ->

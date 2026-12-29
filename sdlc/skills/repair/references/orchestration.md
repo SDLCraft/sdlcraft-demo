@@ -80,7 +80,8 @@ any N. Label each by its consequence, not its rationale: *6 — fastest; an
 interruption loses up to 6 unfinished walks*, *1 — slowest; an interruption
 loses one walk*. The question's text also carries the models ("Worker model"):
 *localize model <m> (<source>), fix model <m> (<source>) - change with
---localize-model / --fix-model*. The `preview` is the provisional plan table. Skipped when
+--localize-model / --fix-model*. The `preview` is the provisional plan table (refused: "The plan
+gate", "Without `preview`"). Skipped when
 `--parallel N` answered it, when the findings to localize form at most one
 cluster, and without the Agent tool (then say, in one line, that a remembered N
 above 1 cannot be honoured this run).
@@ -134,8 +135,10 @@ never touches.
 .claude/skills-state/sdlc-repair/
   localize/<FND>.yaml       # wave 1 output, one per finding (the plan's input)
   gate/answers.yaml         # the plan gate's answers, as the wave-2 brief reads them
+  gate/plan.md              # the full plan, written only when `preview` is refused
   inflight/<FND>.json       # wave 2 breadcrumb, one per finding, deleted when ledgered
   reports/<FND>.report.yaml # wave 2 output, one per finding (the resolution's input)
+  adopt-<FND>.json          # a history sweep's evidence for code's plan gate, kept
 ```
 
 The session deletes an `inflight/` file the moment it writes that finding's
@@ -325,9 +328,31 @@ under the earlier one's downstream artifact, that artifact is re-stamped if
 `--stale` marks that pair re-stamp-only, and otherwise joins the handoff chain; the
 plan stays silent about it. The close-first findings close before wave 1.
 
-**One `AskUserQuestion`**, with the whole table inside it (AUTHORING's
-channel rule: content a decision depends on rides inside the call, in the
-recommended option's `preview`, never in chat markdown the same turn):
+**Without `preview`.** A host may refuse the field, and then the whole call
+fails. Follow `../../prd/references/importance-flows.md`, "The channel rule":
+re-issue the call with no `preview`, and send none again in this session. This
+holds for all of repair's previews. The plan table does not fit a question
+text, so the full plan goes to one fixed file, by redirecting the helper:
+
+```bash
+mkdir -p .claude/skills-state/sdlc-repair/gate
+python "${CLAUDE_SKILL_DIR}/findings.py" plan --from .claude/skills-state/sdlc-repair/localize \
+  --doctor-json .claude/skills-state/sdlc-repair.doctor.json > .claude/skills-state/sdlc-repair/gate/plan.md
+```
+
+The question text carries the compact aggregate rows (the header, `WAVE` and
+aggregate lines), the model line when the preview would have carried it, and
+the path of that file. Each walk stays in its localize report
+(`sdlc-repair/localize/<FND>.yaml`), which the question text names too. The
+dispatch question's provisional table goes the same way (`plan` with no
+`--from`, the same file; the gate overwrites it). The cosmetic list goes into
+the question text, one id and short title a line, and the round card into the
+round question's text.
+
+**One `AskUserQuestion`**, with the whole table inside it
+(`../../prd/references/importance-flows.md`, "The channel rule": content a
+decision depends on rides inside the call, in the recommended option's
+`preview`, never in chat markdown the same turn):
 
 - Q1, the extent ladder, single-select — position 1 **all N aggregates, in
   wave order** with the full table as its `preview` (headed by the model line
@@ -450,7 +475,7 @@ validators: {arch: 0, test: 0, task: 0, reslice_check: 0, crosscheck: 0, index_c
 held_pairs: []                  # snapshot pairs this worker held (never stamped)
 handoff_commands: []            # re-invoke only: the owed commands, pipeline order, test before task
 handoff_notes: []               # re-invoke only: {artifact, key, note, basis, retired}
-swept_tokens: []                # every key grepped: the token, its sibling/parent keys, the old-shape words
+swept_tokens: ["max 100 items"] # every key grepped: the token, its sibling/parent keys, the old-shape words, the OLD value a fix replaced
 out_of_boundary: []             # {artifact, token, hits}: sweep hits outside the write boundary that restate a swept token
 relocated_to: null              # {stage, artifact} when status is relocated
 blocked_on: null                # the question, when status is blocked; the write or permission error, when status is unverified and the worker could not go on
@@ -711,7 +736,8 @@ one build measurement ("Pricing"). The rates, per round: fix-induced rate
 rises means the latent pool is finite.
 
 **The round question** is asked only when the round parked latent findings, and
-carries the round card as its recommended option's `preview`; otherwise the card
+carries the round card as its recommended option's `preview` (refused: "The plan
+gate", "Without `preview`"); otherwise the card
 prints with no question. Its options follow the latent rate:
 
 - latent rate at or below 1 — *work the latent findings now* at position 1 (each is

@@ -80,7 +80,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-HELPER_VERSION = "8"
+HELPER_VERSION = "9"
 MARKER_REL = Path(".claude/sdlc/sdlc-plugin.json")
 ENV_OVERRIDE = "SDLC_AUTO_COMMIT"
 MODES = ("off", "on")
@@ -215,15 +215,19 @@ def write_auto_commit(root: Path, updates: dict) -> bool:
 # git plumbing - every call tolerant, every exit code read explicitly
 # ---------------------------------------------------------------------------
 
-def _git(cwd, *args: str, stdin: "str | None" = None, env: "dict | None" = None):
-    """A CompletedProcess, or None when git itself cannot be started."""
+def _git(cwd, *args: str, stdin: "str | None" = None, env: "dict | None" = None,
+         why: "list[str] | None" = None):
+    """A CompletedProcess, or None when git itself cannot be started (`why`
+    then receives the OSError text)."""
     try:
         return subprocess.run(
             ["git", *args], cwd=str(cwd) if cwd else None, input=stdin,
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             env={**os.environ, **env} if env else None,
         )
-    except OSError:
+    except OSError as exc:
+        if why is not None:
+            why.append(str(exc))
         return None
 
 
@@ -259,25 +263,61 @@ def _prefix(root: Path, toplevel: Path) -> str:
     return "" if str(rel) == "." else rel.as_posix() + "/"
 
 
+# `git status` takes no --pathspec-from-file, and code's owned set only grows, so
+# the specs go onto its command line in batches. Windows refuses a line past
+# 32767 characters; the budget leaves room for git's own longer real path.
+STATUS_LINE_BUDGET = 20000
+_EXCLUDE_RE = re.compile(r":(?:[!^]|\([^)]*\bexclude\b)")
+# Why the last failed `git status` failed, for the lines that report it. Only
+# _status_entries writes it: other git calls exit non-zero in the normal course.
+_STATUS_FAILURE: "list[str]" = []
+
+
+def _batches(head: "list[str]", pathspecs: "list[str]") -> "list[list[str]]":
+    """`pathspecs` in order, split so that `git <head> <batch>`, counted as the
+    quoted command line, stays within STATUS_LINE_BUDGET. An exclude spec goes
+    into every batch: alone in one, git would apply it to the whole tree."""
+    excludes = [s for s in pathspecs if _EXCLUDE_RE.match(s)]
+    named = [s for s in pathspecs if s not in excludes]
+    if not named:
+        return [excludes] if excludes else []
+    fixed = len(subprocess.list2cmdline(["git", *head, *excludes]))
+    out: "list[list[str]]" = []
+    size = STATUS_LINE_BUDGET
+    for spec in named:
+        cost = 1 + len(subprocess.list2cmdline([spec]))
+        if not out or size + cost > STATUS_LINE_BUDGET:
+            out.append(list(excludes))
+            size = fixed
+        out[-1].append(spec)
+        size += cost
+    return out
+
+
 def _status_entries(toplevel: Path, pathspecs: "list[str]") -> "list[tuple[str, str]] | None":
     """(two-letter status, path) for every changed or untracked file under the
-    pathspecs, toplevel-relative.
+    pathspecs, toplevel-relative; None when any batch fails.
 
     Ignored files never appear here, so a gitignored state directory is never
     force-added. Renames are disabled so every entry is one path.
     """
-    if not pathspecs:
-        return []
-    p = _git(toplevel, "status", "--porcelain=v1", "-z", "--untracked-files=all",
-             "--no-renames", "--", *pathspecs)
-    if p is None or p.returncode != 0:
-        return None
-    out: "list[tuple[str, str]]" = []
-    for entry in p.stdout.split("\0"):
-        if len(entry) < 4 or entry[:2] == "!!":
-            continue
-        out.append((entry[:2], entry[3:]))
-    return out
+    head = ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--"]
+    # keyed by the whole row: specs in two batches can match one file, and git
+    # itself reports one path twice (`D ` and `??`)
+    rows: "dict[tuple[str, str], None]" = {}
+    for batch in _batches(head, pathspecs):
+        why: "list[str]" = []
+        p = _git(toplevel, *head, *batch, why=why)
+        if p is None or p.returncode != 0:
+            if p is not None:
+                why = [line.strip() for line in p.stderr.splitlines() if line.strip()]
+            _STATUS_FAILURE[:] = why[:1]
+            return None
+        for entry in p.stdout.split("\0"):
+            if len(entry) < 4 or entry[:2] == "!!":
+                continue
+            rows[(entry[:2], entry[3:])] = None
+    return list(rows)
 
 
 def _status_paths(toplevel: Path, pathspecs: "list[str]") -> "list[str] | None":
@@ -591,6 +631,11 @@ def _first_line(text: str) -> str:
     return "git reported no reason"
 
 
+def _status_failed_line() -> str:
+    reason = "".join(f": {r}" for r in _STATUS_FAILURE)
+    return f"[DRAFT] not committed - git status failed{reason}. Nothing is lost: the files are on disk."
+
+
 REPAIR_SUFFIX = " · invocation prefixed with /sdlc:{skill}"
 
 
@@ -851,7 +896,7 @@ def _commit(args, root: Path) -> int:
         files = [p for p in files if not _is_bytecode(p) or p in specs]
     delta = run_delta(toplevel, prefix, baseline) if baseline is not None else []
     if files is None or delta is None:
-        print("[DRAFT] not committed - git status failed. Nothing is lost: the files are on disk.")
+        print(_status_failed_line())
         return 0
     pipeline_dirs = (prefix + "docs/", prefix + ".claude/")
     elsewhere = [p for p in delta if p not in files and not p.startswith(pipeline_dirs)]
@@ -876,7 +921,7 @@ def _commit(args, root: Path) -> int:
     # git knows, a staged deletion included.
     entries = _status_entries(toplevel, [_root_spec(prefix)])
     if entries is None:
-        print("[DRAFT] not committed - git status failed. Nothing is lost: the files are on disk.")
+        print(_status_failed_line())
         return 0
     listed = set(files)
     untracked = sorted({p for code, p in entries if code == "??" and p in listed})

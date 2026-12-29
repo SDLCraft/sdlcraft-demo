@@ -757,9 +757,11 @@ def _copy(src: Path, dest: Path, dry: bool, log: "list[str]") -> bool:
 
 
 def run(
-    project_root: Path, python_cmd: str, dry: bool, force_stock: bool = False
+    project_root: Path, python_cmd: str, dry: bool, force_stock: bool = False,
+    next_step: "list[str] | None" = None,
 ) -> "tuple[int, list[str], str]":
-    """Perform the wiring. Returns ``(exit_code, action_log, status)`` with
+    """Perform the wiring. `next_step` receives the command and the reason the
+    statusboard computed. Returns ``(exit_code, action_log, status)`` with
     status ∈ {complete, partial, failed}: partial when the project keeps its
     own index toolchain and only the generator-agnostic pieces were installed."""
     log: list[str] = []
@@ -998,10 +1000,15 @@ def run(
         import subprocess
 
         board = project_root / STATUSBOARD_DEST_REL
-        rc = subprocess.call([sys.executable, str(board), "--path", str(project_root)],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) \
-            if board.exists() else 1
-        if rc == 0:
+        p = subprocess.run([sys.executable, str(board), "--path", str(project_root)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace") \
+            if board.exists() else None
+        if p is not None and p.returncode == 0:
+            # the board has just computed the next step from the artifacts, the
+            # findings and code's ledger: main() prints that, never one of its own
+            m = re.search(r"^NEXT:[ \t]+(.+)\n[ \t]+(.+)$", p.stdout, re.M)
+            if m and next_step is not None:
+                next_step[:] = [m.group(1).strip(), m.group(2).strip()]
             log.append(f"  [generated] {project_root / '.claude/rules/sdlc-statusboard.md'}")
             return 1
         log.append("  [skipped] statusboard (needs pyyaml; run "
@@ -1056,7 +1063,12 @@ def main(argv: "list[str] | None" = None) -> int:
     args = ap.parse_args(argv)
 
     root = Path(args.project_root).resolve()
-    code, log, status = run(root, args.python, args.dry_run, args.force_stock)
+    next_step: "list[str]" = []
+    code, log, status = run(root, args.python, args.dry_run, args.force_stock, next_step)
+    if not next_step:   # no docs/ yet, or the board could not be generated
+        next_step = (["python .claude/sdlc/statusboard.py", "it names the next stage; it needs pyyaml."]
+                     if (root / "docs" / "PRD.yaml").is_file()
+                     else ["/sdlc:prd", "it is the first stage."])
     header = "[DRY-RUN] " if args.dry_run else ""
     print(f"{header}sdlc:setup wiring -> {root}")
     print("\n".join(log))
@@ -1072,13 +1084,17 @@ def main(argv: "list[str] | None" = None) -> int:
               f"docs/INDEX.yaml toolchain, so the stock index wiring was not touched.")
         print(f"Status:    partial (own index toolchain kept; glossary, lessons, findings and "
               f"bump helpers installed)")
-        print(f"\nNEXT: /sdlc:prd  (or re-run /sdlc:setup --force-stock to replace the "
-              f"project's own index toolchain with the stock one)")
+        print(f"\nNEXT: {next_step[0]}\n      {next_step[1]}\n"
+              f"      (or re-run /sdlc:setup --force-stock to replace the project's own "
+              f"index toolchain with the stock one)")
         return 0
     verb = "would be wired" if args.dry_run else "is wired"
-    print(f"{header}[OK] {root} {verb} - /sdlc:prd can run.")
+    print(f"{header}[OK] {root} {verb}.")
     print(f"Status:    {'dry-run (nothing written)' if args.dry_run else 'complete'}")
-    print(f"\nNEXT: {'/sdlc:setup without --dry-run' if args.dry_run else '/sdlc:prd'}")
+    if args.dry_run:
+        print("\nNEXT: /sdlc:setup without --dry-run")
+    else:
+        print(f"\nNEXT: {next_step[0]}\n      {next_step[1]}")
     return 0
 
 

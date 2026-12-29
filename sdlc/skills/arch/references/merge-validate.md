@@ -314,7 +314,11 @@ This validates:
     own-component qualified `component.unit` form (no verb required) or as a
     bare name in a sentence that also names it alongside a call verb — a
     purely descriptive mention, and a name immediately followed
-    by `.<ext>` (a file reference, never a call), do not count. **#33** —
+    by `.<ext>` (a file reference, never a call), do not count. A unit a lookup
+    table resolves at run time has no written call: name it as
+    `component.unit` in the summary of the unit that holds the table. On a
+    project already built that is a wording change, so keep the built task with
+    that reason. **#33** —
     change history inside a work_unit's contract text: a `work_units[]`
     `summary` / `inputs` / `output` / `raises` / `signature` string matching
     the pinned grammar — an FND id, a parenthesised version tag

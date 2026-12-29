@@ -86,8 +86,9 @@ directions**:
 ### 3. Specify each direction concretely (the spec card)
 
 Every option carries a **spec card in its `preview`**. The channel rule
-(AUTHORING §18) applies: the content the user chooses between rides inside the
-`AskUserQuestion` call, never only as chat text. The card holds:
+(`../../prd/references/importance-flows.md`, "The channel rule") applies: the
+content the user chooses between rides inside the `AskUserQuestion` call, never
+only as chat text. The card holds:
 
 ```
 Direction 2 — "Quiet journal"            (refined)
@@ -102,9 +103,11 @@ Bold on    typography
 Why        <one line tied to the PRD persona or intent>
 ```
 
-Only the option label (≤ 5 words) and a one-line `description` sit outside
-the preview. Use the `description` for the pick's reason, or for the
-direction's one-sentence difference from the others.
+While `preview` works, only the option label (≤ 5 words) and a one-line
+`description` sit outside it. Use the `description` for the pick's reason, or
+for the direction's one-sentence difference from the others. Where `preview` is
+unavailable (a refused call included: re-issue it as that section says), each
+option's `description` then carries its card, one row per line.
 
 ### 4. Iterate, then record the decision
 

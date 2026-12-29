@@ -7,6 +7,10 @@ fix, so each entry's one-line summary is the answer to "did a later
 version address this?". Newest first; the top version must equal the
 `skill_version` at the end of `SKILL.md` (`lint_skill_versions.py`).
 
+## 1.22 (2026-12-28) — the direction cards and the assumption list stay visible on a host that refuses previews
+
+Without `preview`, each option's `description` carries its card and the assumption list goes into the question text; both sites point at prd's "The channel rule" (ledger IMP-359). Pin: `prd/_smoke/channel_rule_selftest.py`.
+
 ## 1.21 (2026-12-24) — recommendations are checked against shared engineering principles
 
 Before it recommends anything, the skill reads the new `prd/references/engineering-principles.md` (ledger IMP-347): seven rules, and an option that breaks one is never the recommended one. Pin: `prd/_smoke/recommendation_principles_lockstep_selftest.py` (it proves the file is reached, not that a recommendation changes).

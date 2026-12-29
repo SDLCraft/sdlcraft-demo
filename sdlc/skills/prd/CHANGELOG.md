@@ -7,6 +7,10 @@ fix, so each entry's one-line summary is the answer to "did a later
 version address this?". Newest first; the top version must equal the
 `skill_version` at the end of `SKILL.md` (`lint_skill_versions.py`).
 
+## 1.29 (2026-12-28) — the channel rule says what to do when the host refuses previews, and is now the shipped statement of the rule
+
+`references/importance-flows.md`, "The channel rule": a refused `preview` fails the whole call, so re-issue it without any and send none again in the session; text that fits goes into the question and its descriptions, text that does not goes to a file the question names. The section no longer points at AUTHORING.md, which consumers never have (ledger IMP-359). Pin: `_smoke/channel_rule_selftest.py`.
+
 ## 1.28 (2026-12-24) — recommendations are checked against shared engineering principles
 
 New `references/engineering-principles.md`, read by the ten skills that recommend designs (ledger IMP-347): fix the cause in the file that owns it; a test checks its subject's promise; realistic test data; a wrong result stays red; one owner per fact; no silent cut; a shared unit is specified for all its callers. It binds what a skill recommends, not what the user decides. Pin: `_smoke/recommendation_principles_lockstep_selftest.py`.

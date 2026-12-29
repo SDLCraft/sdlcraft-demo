@@ -69,8 +69,8 @@ Usage:
                         # sdlc-repair/localize/FND-NNN.yaml and
                         # reports/FND-NNN.report.yaml, and only where git holds
                         # the copy or the finding is closed, never one a live
-                        # finding cites. Every other name under sdlc-repair/ is
-                        # listed, never deleted.
+                        # finding cites. Every name under sdlc-repair/ the skill
+                        # did not write is listed, never deleted.
                         # archive and prune-run do nothing while the repair
                         # state file says in_progress.
   Global: [--project-root <dir>] [--path <queue path>] (before or after the verb)
@@ -155,12 +155,15 @@ BUCKET_RE = re.compile(r"findings-(\d{3,})\.yaml")
 
 # The repair run's scratch tree, beside the queue too. PRUNABLE is the closed set
 # of names `prune-run` may delete (what the worker briefs write as reports);
-# RUN_OWN names the run's other two folders, which it neither prunes nor lists.
+# RUN_OWN (the run's other two folders) and RUN_FILES (the adopt manifests that
+# `/sdlc:code` applies later) are the skill's own too: kept, neither pruned nor
+# listed.
 RUN_DIRNAME = "sdlc-repair"
 REPAIR_STATE_NAME = "sdlc-repair.state.yaml"
 PRUNABLE = {"localize": re.compile(r"(FND-\d{3,})\.yaml"),
             "reports": re.compile(r"(FND-\d{3,})\.report\.yaml")}
-RUN_OWN = {"gate": re.compile(r"answers\.yaml"), "inflight": re.compile(r"FND-\d{3,}\.json")}
+RUN_OWN = {"gate": re.compile(r"answers\.yaml|plan\.md"), "inflight": re.compile(r"FND-\d{3,}\.json")}
+RUN_FILES = re.compile(r"adopt-FND-\d{3,}\.json")
 # A finding in one of these still needs what it cites; one in PRUNE_CLOSED holds
 # (or points at) what its report said.
 CITING_STATUSES = ("open", "triaged", "deferred")
@@ -2381,6 +2384,8 @@ def _list_other(run_dir: Path, shown: str, texts: List[Tuple[str, str]], tracked
             continue
         if not _inside(entry, run_dir):
             lines.append(f"{entry.name}: a link - not followed")
+            continue
+        if entry.is_file() and RUN_FILES.fullmatch(entry.name):
             continue
         files = _files_below(entry) if entry.is_dir() else [entry]
         held = sum(1 for p in files if p.relative_to(run_dir).as_posix() in tracked)

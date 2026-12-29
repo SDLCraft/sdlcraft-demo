@@ -7,6 +7,10 @@ fix, so each entry's one-line summary is the answer to "did a later
 version address this?". Newest first; the top version must equal the
 `skill_version` at the end of `SKILL.md` (`lint_skill_versions.py`).
 
+## 1.33 (2026-12-28) — the "called by nothing" row says how to write a call so that it counts, a run-time table lookup included
+
+Cross-check 32 is unchanged in what it accepts; its row now names the form that clears it, `<component>.<unit>` in the caller's summary or in the summary of the unit that holds the lookup table, and no longer claims that no contract names the unit. `merge-validate.md` #32 says the same (ledger IMP-361). Pin: `_smoke/seam_and_path_selftest.py`.
+
 ## 1.32 (2026-12-24) — a unit with several callers has its contract checked against each of them; recommendations are checked against shared engineering principles
 
 Callers of one unit (ledger IMP-346): `references/edge-derivation.md` gains a check that runs once the edges name the callers. A unit that bounds, samples, approximates, orders or walks is settled per caller; every direction value is defined and each caller names the one it passes; where callers differ the user is asked once, with the exact, complete answer as the default and the cap as a named parameter. Prose, no validator warning: in one project 40 of 311 units have several callers and nothing could discharge it. Pin: `_smoke/caller_needs_selftest.py`.

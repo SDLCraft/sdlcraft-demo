@@ -370,8 +370,8 @@ findings:                                  # REQUIRED — list[Finding]; may be 
       #                                    #   ARTIFACT the forward-propagation
       #                                    #   checklist named — the computed --refs
       #                                    #   radius PLUS every hit of the
-      #                                    #   retired/added-token sweep
-      #                                    #   (forward-propagation.md, "The
+      #                                    #   token sweep (retired, added or
+      #                                    #   replaced; forward-propagation.md, "The
       #                                    #   checklist"). PERSISTS that checklist
       #                                    #   instead of only printing it: one added
       #                                    #   field ended up restated three
@@ -388,7 +388,10 @@ findings:                                  # REQUIRED — list[Finding]; may be 
       #       reason: null                 #   REQUIRED (v3) for deferred — why it
       #                                    #   stays untouched on purpose
       #       how: "sweep archive_task_v1: 0 hits"   # REQUIRED (v3) for unaffected —
-      #                                    #   stands in for `reason`; optional
+      #                                    #   stands in for `reason`; a file a
+      #                                    #   swept token hits (a replaced OLD
+      #                                    #   value included) says
+      #                                    #   "sweep <token>: N hits - why"; optional
       #                                    #   elsewhere (edited/resliced may still
       #                                    #   carry it, e.g. "reslice_embeds.py
       #                                    #   --check exit 0")

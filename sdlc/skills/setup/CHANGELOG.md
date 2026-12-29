@@ -7,6 +7,12 @@ fix, so each entry's one-line summary is the answer to "did a later
 version address this?". Newest first; the top version must equal the
 `skill_version` at the end of `SKILL.md` (`lint_skill_versions.py`).
 
+## 1.37 (2026-12-28) — auto-commit no longer fails on Windows once a run owns hundreds of files, and says why git status failed; the Next row is the step the statusboard computed, not always /sdlc:prd
+
+`autocommit.py` (helper 9) passes the owned paths to `git status` in batches under a 20000-character command line; one failed batch commits nothing, an exclude spec goes into every batch, and "git status failed" carries git's reason (ledger IMP-348). Pin: `_smoke/autocommit_selftest.py`.
+
+`wire_setup.py` prints the command and the reason the statusboard has just computed; `/sdlc:prd` stays for a project without docs. The wired line and the card's `Status:` row no longer say "/sdlc:prd can run" (ledger IMP-362). Pin: `_smoke/wire_selftest.py`.
+
 ## 1.36 (2026-12-23) — auto-commit stages the archive; the status board keeps every section, says what it cut and shows why a unit failed; closed lessons move to an archive the board counts; drift and stale give one verdict per upstream pair; a changed edge is marked only where it matters; the system test strategy is never re-stamped over a changed unit it runs; the drift report names what changed but is not referenced
 
 `autocommit.py` (helper 8) stages `.claude/skills-state/sdlc-archive/` with the queues it was moved out of, so a shrunken queue is never committed without its archive; the findings rule file and `auto-commit.md` name the folder (ledger IMP-339). It parses code's ledger once per commit, with libyaml where installed (ledger IMP-342). Pin: `_smoke/autocommit_selftest.py`.

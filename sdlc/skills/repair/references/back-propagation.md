@@ -311,9 +311,10 @@ and every unit whose contract names it. `--refs` folds them into one
 `internal_edges` entry.
 
 **Token sweep.** A fix that REMOVES, RENAMES, or ADDS a named token (an input
-parameter, a CLI flag, a field, an enum member, a literal), or changes a
-member's SHAPE (its type, arity, optionality), has sites `--refs` cannot see —
-an added field's shape is typically restated in prose before any reader
+parameter, a CLI flag, a field, an enum member, a literal), changes a
+member's SHAPE (its type, arity, optionality), or REPLACES a value other text
+may quote (a command, a message, a number, a path), has sites `--refs` cannot
+see — an added field's shape is typically restated in prose before any reader
 declares it a structured reference. Sweep the corpus with a plain text
 search — `grep -rn <token> docs/` (or the Grep tool over `docs/`); the index's
 `--find` matches symbols, not prose, so it cannot do this sweep — and add
@@ -328,11 +329,15 @@ each hit's enclosing block (the YAML list, mapping or sentence it sits in —
 `grep -C`, or the file; a block list puts one member per line): a block that
 names two or more siblings is an enumeration the new member is missing from,
 and joins the checklist as its own entry. A changed SHAPE is swept on the old
-shape's own words (`triple`, `required`, the old type name). The typical miss
-is a sibling test in the very file about to be edited — five artifacts
-reconciled, one test in the edited strategy file still passing the removed
-parameter. The close card names every token swept (the new one, the sibling,
-the old-shape words), each hit count and each hit's disposition.
+shape's own words (`triple`, `required`, the old type name). A REPLACED value
+is swept on the OLD value, in its most distinctive form (the whole command or
+message; a number with its key or unit); the new text may contain it, so read
+every hit. The typical miss is a sibling test in the very file about to be
+edited — five artifacts reconciled, one test in the edited strategy file still
+passing the removed parameter. An unaffected file a swept token hits says
+`sweep <token>: N hits - why` in its entry's `how`. The close card names every
+token swept (the new one, the sibling, the old-shape words, a replaced OLD
+value), each hit count and each hit's disposition.
 
 Until shards and named symbols are indexed, `--refs` resolves **corpus ids
 only** (`FR-`, `WKF-`, `ENT-`, `SCR-`, `TST-`, `TSK-`, … families defined in

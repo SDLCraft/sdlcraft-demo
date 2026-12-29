@@ -7,6 +7,12 @@ fix, so each entry's one-line summary is the answer to "did a later
 version address this?". Newest first; the top version must equal the
 `skill_version` at the end of `SKILL.md` (`lint_skill_versions.py`).
 
+## 1.38 (2026-12-28) — a replaced value is swept for like a renamed one before a file is called unaffected; the plan gate works on a host that refuses previews; the history sweep hands code one evidence line per task
+
+- Token sweep: a fix that REPLACES a quoted value (command, message, number) greps for the OLD one, and an unaffected file with a hit says `sweep <token>: N hits - why`. Stated alike in `SKILL.md`, `back-propagation.md` and `forward-propagation.md`, with a replaced value in the fix-report example; an artifact whose changed upstream item `--drift` marks as referenced or cited is stamped only after those cites were opened (ledger IMP-353). Pin: `_smoke/orchestration_selftest.py`.
+- A refused `preview`: the question text carries compact aggregate rows and names `sdlc-repair/gate/plan.md`, which holds the whole plan, and the folder with the localize reports. `findings.py prune-run` knows that file and the adopt manifests as the skill's own (ledger IMP-359). Pins: `prd/_smoke/channel_rule_selftest.py`, `_smoke/prune_selftest.py`.
+- History sweep, step 4: repair writes `sdlc-repair/adopt-<FND>.json`, one evidence line per task, instead of ordering a bulk acknowledgement by key class (ledger IMP-351). Pin: `code/_smoke/fingerprint_selftest.py`.
+
 ## 1.37 (2026-12-24) — the plan gate never recommends an option that breaks an engineering principle; a contract fix lists every caller as a site
 
 Principles at the gate (ledger IMP-347): Phase 3 and `references/orchestration.md` say to read `prd/references/engineering-principles.md` again before the question is built, whoever wrote the option; both worker briefs carry a `PRINCIPLES:` row. The rejected recommendation behind this came from the session, not from a worker. Pin: `prd/_smoke/recommendation_principles_lockstep_selftest.py`.

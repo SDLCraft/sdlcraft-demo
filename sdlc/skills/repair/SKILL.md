@@ -265,7 +265,7 @@ close them (Phase 6) before any wave — they need no walk.
 **The dispatch question.** Load `references/orchestration.md` now; "Choosing N" holds the options and labels. Before
 wave 1, ONE `AskUserQuestion` — how many localize workers in flight, the resolved N with its source at position 1 and
 both worker models in its text, the provisional table (`python "${CLAUDE_SKILL_DIR}/findings.py" plan`, no `--from`) as
-its `preview` — **skipped** when `--parallel N` answered it, when the findings to localize form at most one cluster, and
+its `preview` (refused: "Without `preview`") — **skipped** when `--parallel N` answered it, when the findings to localize form at most one cluster, and
 when the Agent tool is unavailable. Record `concurrency:`; only a decided N (flag or answer) rewrites
 `run_defaults.parallel` (only a model flag writes a model key). The call also carries the scope questions (full flow,
 asked even when N is not): *defer the cosmetic findings without a walk* (`list --open` prints each row's severity); for
@@ -337,9 +337,9 @@ are disjoint, `related` and `recurrence_of` findings sit together, and the
 close-first findings are already closed. That is the dependency order of the
 whole queue, stated once here (`references/orchestration.md` has the mechanics).
 
-Then ONE `AskUserQuestion`, with the whole table inside it (AUTHORING's channel
-rule: what a decision depends on rides in the call, in the recommended
-option's `preview`, never in chat markdown the same turn):
+Then ONE `AskUserQuestion`, with the whole table inside it (`${CLAUDE_SKILL_DIR}/../prd/references/importance-flows.md`,
+"The channel rule"): what a decision depends on rides in the call, in the recommended option's `preview`, never
+in chat markdown the same turn; a refused `preview`: `references/orchestration.md`, "Without `preview`":
 
 - the **extent** ladder, single-select — *all N aggregates, in wave order*
   at position 1 with the full table as its `preview`; *the first stage-wave
@@ -430,11 +430,11 @@ close. Without the Agent tool, run the sequences yourself in plan order.
   4. walk the rest of the checklist by hand — every inbound site that is not a
      task embed is edited (with its own bump), unaffected (`how`), or
      deferred (`reason`) — each a `sites_considered` entry. When the fix
-     retires, renames, or ADDS a named token, sweep the corpus for it first
-     (`grep -rn <token> docs/` — a text search, never the index's symbol-only
-     `--find`) and add every hit: the sibling test or prose restatement in
-     the file just edited is the typical miss (`back-propagation.md`, "Token
-     sweep");
+     retires, renames or ADDS a named token, or REPLACES a quoted value, sweep
+     first (`grep -rn <token> docs/`, a replaced value by its OLD text; never
+     the symbol-only `--find`) and add every hit; an unaffected file with a hit
+     says `sweep <token>: N hits - why` (the typical miss is the file just
+     edited; `back-propagation.md`, "Token sweep");
   5. `python .claude/sdlc/docs_index.py --stamp docs/<artifact> --upstream docs/<reviewed-upstream> --hold-upstream docs/<other-recorded-upstream>`
      (one flag per file; each flag takes exactly one) for every artifact
      reconciled by hand, upstream-first — a stamp moves the stamped file's own
@@ -820,4 +820,4 @@ which is why the two are separate skills. The workers are opus by default for th
 Version history: [`CHANGELOG.md`](CHANGELOG.md) - maintainer-facing,
 not loaded into a run's context.
 
-skill_version: "1.37"
+skill_version: "1.38"

@@ -38,7 +38,9 @@ conversation instead of becoming a warning nobody reads.
      their reason.
    - **The assumptions you made on their behalf** (`_confidence:
      assumption`, `designer-stance.md` → "Question discipline"): list them
-     in that question's preview so they can overturn any in one place.
+     in that question's preview so they can overturn any in one place (no
+     preview: in the question text, one line each -
+     `../../prd/references/importance-flows.md`, "The channel rule").
    - **Polish findings:** fix them silently when the fix is mechanical.
      Otherwise drop them.
 4. Re-run `design_lint.py` after the fixes. Write `contrast_notes` from its
